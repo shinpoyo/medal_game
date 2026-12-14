@@ -1,0 +1,8 @@
+{
+  "id": "medal_game",
+  "name": "ほしくずプッシャー",
+  "install": "npm ci",
+  "test": "npm test",
+  "build": "npm run build",
+  "output": "dist"
+}

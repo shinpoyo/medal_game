@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="75%">
+      <stop offset="0" stop-color="#2a1a6e"/>
+      <stop offset="0.55" stop-color="#0d0b33"/>
+      <stop offset="1" stop-color="#04050d"/>
+    </radialGradient>
+    <radialGradient id="coin" cx="38%" cy="32%" r="75%">
+      <stop offset="0" stop-color="#fff8d6"/>
+      <stop offset="0.35" stop-color="#ffd24a"/>
+      <stop offset="0.8" stop-color="#e08a00"/>
+      <stop offset="1" stop-color="#8a4b00"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff3b0"/>
+      <stop offset="0.5" stop-color="#c47a00"/>
+      <stop offset="1" stop-color="#ffe08a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ff5ce1" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ff5ce1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <circle cx="256" cy="268" r="210" fill="url(#glow)"/>
+  <circle cx="256" cy="262" r="164" fill="url(#rim)"/>
+  <circle cx="256" cy="262" r="146" fill="url(#coin)"/>
+  <circle cx="256" cy="262" r="128" fill="none" stroke="#a85f00" stroke-opacity="0.55" stroke-width="5" stroke-dasharray="4 10"/>
+  <path d="M256 168 L281 232 L350 236 L297 280 L315 347 L256 310 L197 347 L215 280 L162 236 L231 232 Z" fill="#b96a00" stroke="#fff2b8" stroke-width="6" stroke-linejoin="round"/>
+  <g fill="#ffffff">
+    <path d="M118 112 l7 20 20 7 -20 7 -7 20 -7 -20 -20 -7 20 -7z" opacity="0.95"/>
+    <path d="M398 92 l5 14 14 5 -14 5 -5 14 -5 -14 -14 -5 14 -5z" fill="#9ff3ff"/>
+    <path d="M410 392 l6 17 17 6 -17 6 -6 17 -6 -17 -17 -6 17 -6z" fill="#ffd8f6"/>
+  </g>
+</svg>
