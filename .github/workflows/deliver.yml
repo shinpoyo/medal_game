@@ -1,0 +1,20 @@
+# main に入ったら、テストして書き出し、ビルド済みのファイルだけを https://shinpoyo.com/medal_game/ に届ける。
+# プルリクエストでは、テストと書き出しを確かめるだけ。中身はサイト側の .github/workflows/deliver-game.yml。
+name: Deliver to site
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deliver:
+    uses: shinpoyo/shinpoyo.github.io/.github/workflows/deliver-game.yml@main
+    with:
+      deliver: ${{ github.event_name != 'pull_request' }}
+    secrets:
+      SITE_DEPLOY_KEY: ${{ secrets.SITE_DEPLOY_KEY }}
