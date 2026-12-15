@@ -455,6 +455,42 @@ export class AudioEngine {
     o.frequency.exponentialRampToValueAtTime(430, t + 0.36);
   }
 
+  /** 上段から下段へ落ちた「チリン」。n は続けて落ちた枚数で、ふえるほど高くなる */
+  deckFall(n: number, pan: number) {
+    if (!this.ready) return;
+    const t = this.ctx!.currentTime;
+    // ドレミソラを、1枚ごとに1つずつ上がる（3オクターブ目で止まる）
+    const k = Math.max(0, Math.min(14, n - 3));
+    const f = midi(72 + 12 * Math.floor(k / 5) + [0, 2, 4, 7, 9][k % 5]);
+    const dest = this.panned(pan * 0.7);
+    this.osc('sine', f, t, 0.18, 0.035 + k * 0.002, dest, 0.002);
+    this.osc('triangle', f * 2, t, 0.07, 0.012, dest, 0.001);
+  }
+
+  /** 星なだれの始まり：「ゴゴッ」と、かけ下りてからのぼる「シャララララ」 */
+  avalanche() {
+    if (!this.ready) return;
+    const t = this.ctx!.currentTime;
+    const f = this.noiseBurst(t, 0.7, 0.2, this.sfxBus, 'lowpass', 420);
+    f.frequency.exponentialRampToValueAtTime(120, t + 0.7);
+    [96, 93, 91, 88, 86, 84, 88, 91, 93, 96, 100, 103].forEach((n, i) => {
+      this.osc('triangle', midi(n), t + i * 0.035, 0.16, 0.06, this.sfxBus);
+      this.osc('sine', midi(n + 12), t + i * 0.035, 0.1, 0.02, this.sfxBus);
+    });
+  }
+
+  /** 星なだれのボーナス：星が n 個、つぎつぎに降ってくる */
+  starRain(n: number, delay: number, interval: number) {
+    if (!this.ready) return;
+    const t = this.ctx!.currentTime + delay;
+    for (let i = 0; i < Math.min(12, n); i++) {
+      const tt = t + i * interval;
+      const f = this.noiseBurst(tt, 0.2, 0.035, this.panned(Math.random() * 1.6 - 0.8), 'bandpass', 5200, 6);
+      f.frequency.exponentialRampToValueAtTime(1800, tt + 0.2);
+      this.osc('sine', midi(PENTA[(i * 3) % PENTA.length] + 12), tt + 0.12, 0.3, 0.045, this.sfxBus);
+    }
+  }
+
   /** 先読みの色がよいときの、きらっとした音 */
   private chime(t: number, rank: number) {
     const base = rank >= 5 ? 96 : rank >= 4 ? 93 : 91;

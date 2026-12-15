@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { armPoint, armTarget, type Side } from '../core/arm.ts';
-import { ARM, COIN, FIELD } from '../core/config.ts';
+import { ARM, COIN, FIELD, PUSHER_TOP } from '../core/config.ts';
 import { glowTexture, railTexture, ringTexture } from './textures.ts';
 
 interface Arm {
@@ -25,6 +25,8 @@ export class Rails {
   private marker: THREE.Mesh;
   private markerMat: THREE.MeshBasicMaterial;
   private aimX = 0;
+  /** ねらいの印が、上段の上にあるか（0〜1） */
+  private deck = 0;
   private tmp = new THREE.Color();
   private p = { x: 0, y: 0, z: 0 };
 
@@ -117,7 +119,7 @@ export class Rails {
       this.arms.push({ side, group, stripMat, stripTex, tipMat, bandMat, line, lineMat, heat: 0 });
     }
 
-    // ねらいの印（プッシャーの正面の床の上）
+    // ねらいの印（プッシャーの正面の床の上。上段に乗るときは、上段の上）
     this.markerMat = new THREE.MeshBasicMaterial({
       map: ringTexture(),
       color: new THREE.Color(0.4, 1.8, 2.8),
@@ -138,10 +140,12 @@ export class Rails {
 
   /**
    * yawL・yawR：レールの向き（物理の結果）／ aim：ねらう x（cm）／ front：プッシャーの正面の位置
+   * deck：いま撃つと上段に乗るか（0〜1）
    */
-  update(dt: number, t: number, yawL: number, yawR: number, aim: number, front: number, firing: boolean, rainbow: boolean) {
+  update(dt: number, t: number, yawL: number, yawR: number, aim: number, front: number, deck: number, firing: boolean, rainbow: boolean) {
     this.aimX += (aim - this.aimX) * Math.min(1, dt * 22);
     const onTarget = Math.max(0, 1 - Math.abs(this.aimX) / 1.4);
+    this.deck += ((deck > 0.5 ? 1 : 0) - this.deck) * Math.min(1, dt * 12);
     for (const a of this.arms) {
       const yaw = a.side < 0 ? yawL : yawR;
       a.group.rotation.y = a.side * yaw;
@@ -166,15 +170,19 @@ export class Rails {
       a.line.rotation.y = Math.atan2(-dx, -dz);
       a.line.scale.set(0.75, Math.max(0.1, L * 1.25), 1);
       const active = a.side * this.aimX >= -ARM.both;
-      const want = active ? (firing ? 0.4 : 0.22) : 0;
+      const want = active ? (firing ? 0.4 : 0.22) * (1 - this.deck) : 0;
       a.lineMat.opacity += (want - a.lineMat.opacity) * Math.min(1, dt * 8);
       a.lineMat.color.copy(c);
     }
     const s = 1 + 0.08 * Math.sin(t * 6);
-    this.marker.position.set(this.aimX, 0.06, front + 1.5);
+    const up = this.deck > 0.5;
+    if (up) this.marker.position.set(this.aimX, PUSHER_TOP + 1.3, ARM.aimZ + 0.8);
+    else this.marker.position.set(this.aimX, 0.06, front + 1.5);
     this.marker.scale.set(s, s, 1);
-    // 穴をねらっているときは、印を紫に
-    this.markerMat.color.setRGB(0.4 + onTarget * 1.6, 1.8 - onTarget * 0.6, 2.8);
-    this.markerMat.opacity = firing ? 0.75 : 0.5;
+    // 上段に乗るときは金色、穴をねらっているときは紫
+    if (up) this.markerMat.color.setRGB(2.8, 1.8, 0.4);
+    else this.markerMat.color.setRGB(0.4 + onTarget * 1.6, 1.8 - onTarget * 0.6, 2.8);
+    // 床と上段の間を移るときは、いったん消える
+    this.markerMat.opacity = (firing ? 0.75 : 0.5) * Math.abs(this.deck * 2 - 1);
   }
 }

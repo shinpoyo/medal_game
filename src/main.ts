@@ -3,10 +3,10 @@ import '@fontsource/orbitron/700.css';
 import '@fontsource/orbitron/900.css';
 import './style.css';
 import * as THREE from 'three';
-import { HOLD_FLIGHT, MAX_HOLDS, METEOR, RESCUE_AMOUNT, RESCUE_BELOW, type Outcome } from './core/balance.ts';
+import { AVALANCHE, HOLD_FLIGHT, MAX_HOLDS, METEOR, RESCUE_AMOUNT, RESCUE_BELOW, type Outcome } from './core/balance.ts';
 import { armYaw } from './core/arm.ts';
 import { reachCells } from './core/bingo.ts';
-import { ARM, BALL_DROP, BALL_POCKET, FIELD, HOLE, PAYOUT_DROP, PUSHER, STORAGE_PREFIX } from './core/config.ts';
+import { ARM, BALL_DROP, BALL_POCKET, FIELD, HOLE, PAYOUT_DROP, PUSHER, PUSHER_TOP, STORAGE_PREFIX } from './core/config.ts';
 import { GameCore, type CoreEvent } from './core/game.ts';
 import { colorRank, type HoldColor, type SpinPlan } from './core/notice.ts';
 import type { ReachKind } from './core/slot.ts';
@@ -161,6 +161,8 @@ const TIP = {
   hole: 4096,
   firstSpin: 8192,
   holdsFull: 16384,
+  deck: 32768,
+  avalanche: 65536,
 } as const;
 
 /** 保留の色を光の色に */
@@ -279,6 +281,8 @@ async function boot() {
   let jackpotLight = 0;
   let premiumLight = 0;
   let meteorLight = 0;
+  /** 星なだれのボーナスが降っている間（降ってくるメダルに光の尾をつける） */
+  let slideLight = 0;
   let reachOn = false;
   let reachKind: 'normal' | 'comet' | 'nova' = 'normal';
   let heartbeatT = 0;
@@ -374,6 +378,8 @@ async function boot() {
     tmpV.set(x, y, z).project(stage.camera);
     return { x: ((tmpV.x + 1) / 2) * stage.width, y: ((1 - tmpV.y) / 2) * stage.height };
   };
+  /** 上段のまん中あたり（「IN!」の文字と重ならないように、少し奥） */
+  const deckScreen = (x: number) => toScreen(x, PUSHER_TOP + 3, (FIELD.backZ + PUSHER.frontMid) / 2);
 
   // ---------------- 操作 ----------------
   const input = new Input(canvas, {
@@ -706,6 +712,44 @@ async function boot() {
         hud.popup(p.x, p.y, 'おしい！', 'near');
         break;
       }
+      case 'fall': {
+        // 上段から下段へ落ちた。続けて落ちるほど、ふちの光と音が強くなる
+        const slide = ev.n >= AVALANCHE.min;
+        machine.onFall(slide);
+        machine.holePosition(holePos, 0.5);
+        particles.burst(ev.x, PUSHER_TOP, holePos.z, slide ? 6 : 2, slide ? white : gold, slide ? 9 : 5);
+        if (!playing()) break;
+        if (ev.n >= 3) audio.deckFall(ev.n, pan(ev.x));
+        if (ev.n >= AVALANCHE.show) {
+          const c = deckScreen(PUSHER.halfW - 3.4);
+          hud.deckCount(c.x, c.y, ev.n, slide);
+        }
+        if (ev.n === AVALANCHE.min) {
+          audio.avalanche();
+          haptics.fire('big');
+          shake(0.28);
+          machine.pulse(0xffe9a8, 0.8, 'sweep');
+          // 右どなりに枚数が出るので、少し左へ
+          const p = deckScreen(-2.8);
+          hud.popup(p.x, p.y, '星なだれ！', 'slide');
+        }
+        if (game.stats.launched >= 20 && ev.n >= 3) {
+          tip(TIP.deck, '<b>ふちが金色のとき</b>（プッシャーが手前に出ているとき）に撃つと、<b>上段</b>に乗る。上段のメダルは、押されて下へ落ちるよ', 5);
+        }
+        break;
+      }
+      case 'avalanche': {
+        slideLight = AVALANCHE.delay + ev.pay * AVALANCHE.interval + 0.8;
+        if (!playing()) break;
+        audio.starRain(ev.pay, AVALANCHE.delay, AVALANCHE.interval);
+        haptics.fire('win');
+        const c = deckScreen(PUSHER.halfW - 3.4);
+        hud.deckCount(c.x, c.y, ev.n, true);
+        const q = toScreen(0, 3, 5);
+        hud.popup(q.x, q.y, `+${ev.pay}`, 'slide pay');
+        tip(TIP.avalanche, `<b>星なだれ！</b> 上段から続けて<b>${AVALANCHE.min}枚</b>以上落ちると、星のメダルが降ってくる`, 5);
+        break;
+      }
       case 'holdChange': {
         lcd.onHoldChange(ev.to, clock);
         machine.pulse(holdLight(ev.to, tmpC).getHex(), 0.7, 'flash');
@@ -953,7 +997,7 @@ async function boot() {
     trailAcc += dt;
     if (trailAcc >= 1 / 30) {
       trailAcc = 0;
-      if (meteorLight > 0 || game.fever.active) {
+      if (meteorLight > 0 || slideLight > 0 || game.fever.active) {
         let k = H.size;
         let made = 0;
         for (let i = 0; i < nCoins && made < 24; i++, k += STRIDE) {
@@ -1053,6 +1097,7 @@ async function boot() {
     input.update(dt);
     if (!paused) {
       if (state === 'play') game.update(dt);
+      else game.idle();
       physics.step(dt);
     }
 
@@ -1092,6 +1137,7 @@ async function boot() {
     jackpotLight = Math.max(0, jackpotLight - dt);
     premiumLight = Math.max(0, premiumLight - dt);
     meteorLight = Math.max(0, meteorLight - dt);
+    slideLight = Math.max(0, slideLight - dt);
     if (!game.spin) reachOn = false;
     const reaching = reachOn && !!game.spin;
     machine.lightMode =
@@ -1132,6 +1178,7 @@ async function boot() {
       snap ? snap[H.yawR] : armYaw(1, 0),
       game.aim * ARM.range,
       snap ? snap[H.pusherFront] : PUSHER.frontMid,
+      machine.onDeck,
       firing,
       game.fever.active,
     );
@@ -1249,6 +1296,8 @@ async function boot() {
       /** 穴に入ったことにする */
       hole: () => game.onSim([{ t: 'hole', x: 0, y: HOLE.cy, rolled: true }]),
       near: () => game.onSim([{ t: 'near', x: 1.2, y: 1 }]),
+      /** 上段から n 枚、続けて落ちたことにする（15 以上で星なだれ） */
+      fall: (n = 18) => game.onSim(Array.from({ length: n }, () => ({ t: 'fall', x: (Math.random() - 0.5) * 20 }) as const)),
       /** ボールを1個出す */
       ball: () => {
         game.balls++;

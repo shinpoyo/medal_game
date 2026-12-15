@@ -27,6 +27,21 @@ export function pickSide(x: number, last: Side): Side {
   return x < 0 ? -1 : 1;
 }
 
+/**
+ * 撃つ時期のめやす。プッシャーの1往復を 0〜1 で表す（0.25 = いちばん手前、0.5 = まん中を奥へ、0.75 = いちばん奥）。
+ * まん中をねらって deck の間に撃つと上段に乗り、hole の間に撃つと穴に入りやすい（scripts/holebench.ts で測った）。
+ * その間の時期は、どちらにもならず下段に落ちる
+ */
+export const SHOT = {
+  deck: [0.94, 0.27],
+  hole: [0.56, 0.85],
+} as const;
+
+/** 1往復の中の t が、from から to までの間にあるか（0 をまたいでもよい） */
+export function inTurn(t: number, [from, to]: readonly [number, number]): boolean {
+  return from < to ? t >= from && t < to : t >= from || t < to;
+}
+
 /** 進む向き（水平の単位ベクトル） */
 export function armHeading(side: Side, yaw: number): { x: number; z: number } {
   return { x: -side * Math.sin(yaw), z: -Math.cos(yaw) };

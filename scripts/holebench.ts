@@ -1,6 +1,6 @@
 // レールから転がしたメダルが、スターホールにどれくらい入るかを測る。
 //   node scripts/holebench.ts [秒] [random|center|timed|side|sweep|left]
-//   random：でたらめに左右 / center：まん中ばかり / timed：まん中で、プッシャーが引ききるころだけ撃つ
+//   random：でたらめに左右 / center：まん中ばかり / timed：まん中で、穴に入りやすいときだけ撃つ
 //   timed=0.6-0.75 のように、撃つところを1往復の中で決められる（0.5 = まん中を奥へ、0.75 = いちばん奥、0.25 = いちばん手前）
 //   数字をその場で変える：SET='{"HOLE":{"a":1.8},"ARM":{"v1":36}}'
 import * as config from '../src/core/config.ts';
@@ -11,11 +11,12 @@ if (process.env.SET) {
 }
 const { MedalSim, pusherFrontAt } = await import('../src/physics/sim.ts');
 const { FIRE_INTERVAL } = await import('../src/core/balance.ts');
+const { SHOT, inTurn } = await import('../src/core/arm.ts');
 const { ARM, HOLE } = config;
 
 const secs = Number(process.argv[2] ?? 120);
 const [strategy, window] = (process.argv[3] ?? 'random').split('=');
-const [from, to] = (window ?? '0.6-0.9').split('-').map(Number);
+const range = window ? (window.split('-').map(Number) as [number, number]) : SHOT.hole;
 const R = (await import('@dimforge/rapier3d-simd-compat')).default;
 await R.init();
 const sim = new MedalSim(R as never);
@@ -39,9 +40,8 @@ const steps = Math.round(secs / sim.dt);
 const t0 = performance.now();
 for (let s = 0; s < steps; s++) {
   fire -= sim.dt;
-  // プッシャーが引ききるころ（1往復のうち、まん中より奥へ引いている間）
   const turn = (sim.pusherPhase / (Math.PI * 2)) % 1;
-  const ready = strategy !== 'timed' || (turn > from && turn < to);
+  const ready = strategy !== 'timed' || inTurn(turn, range);
   if (fire <= 0 && ready) {
     fire = FIRE_INTERVAL;
     if (strategy === 'random') aim = Math.random() * 2 - 1;

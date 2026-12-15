@@ -1,7 +1,7 @@
 // 物理（Rapier）を Node で動かして、こわれないか・保存して戻せるかを確かめる。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ARM_TIME, rollingQuat, rollingSpin } from '../src/core/arm.ts';
+import { ARM_TIME, SHOT, inTurn, rollingQuat, rollingSpin } from '../src/core/arm.ts';
 import { FIRE_INTERVAL } from '../src/core/balance.ts';
 import { COIN, FIELD, HOLE, PUSHER, PUSHER_TOP } from '../src/core/config.ts';
 import { COIN_ROLLING, H, STRIDE, type SimEvent } from '../src/physics/protocol.ts';
@@ -41,7 +41,7 @@ test('メダルを並べて動かしても、値がこわれない', () => {
     assert.ok(Math.abs(buf[o + 1]) < FIELD.halfW + 3, `x ${buf[o + 1]}`);
     assert.ok(buf[o + 2] > -12, `y ${buf[o + 2]}`);
   }
-  for (const t of types) assert.ok(['win', 'lost', 'hole', 'near', 'ballWin', 'escape'].includes(t), t);
+  for (const t of types) assert.ok(['win', 'lost', 'hole', 'near', 'fall', 'ballWin', 'escape'].includes(t), t);
 });
 
 test('払い出しとフィーバーの命令が効く', () => {
@@ -92,6 +92,7 @@ interface Inner {
     fresh?: boolean,
   ) => number;
   fresh: Float32Array;
+  bodies: ({ setLinvel(v: { x: number; y: number; z: number }, wake: boolean): void } | null)[];
 }
 const inner = (sim: MedalSim) => sim as unknown as Inner;
 const FLAT = { x: 0, y: 0, z: 0, w: 1 };
@@ -240,6 +241,106 @@ test('まん中をねらって撃ちつづけると、転がって穴に入る�
     const z = buf[H.size + i * STRIDE + 3];
     assert.ok(z > FIELD.backZ, `奥の壁の裏へぬけない z ${z}`);
   }
+});
+
+/** いまプッシャーが1往復のどこにいるか（0.25 = いちばん手前、0.75 = いちばん奥） */
+const turnOf = (sim: MedalSim) => (sim.pusherPhase / (Math.PI * 2)) % 1;
+
+test('撃つ時期：1往復の中の範囲は、0 をまたいでもよい', () => {
+  assert.ok(inTurn(0.6, [0.5, 0.8]));
+  assert.ok(!inTurn(0.8, [0.5, 0.8]));
+  assert.ok(inTurn(0.95, [0.9, 0.3]) && inTurn(0.1, [0.9, 0.3]));
+  assert.ok(!inTurn(0.5, [0.9, 0.3]));
+  // 上段に乗る時期と、穴に入りやすい時期は重ならない
+  for (let t = 0; t < 1; t += 0.01) assert.ok(!(inTurn(t, SHOT.deck) && inTurn(t, SHOT.hole)), `${t}`);
+});
+
+test('上段：プッシャーが手前に出ているときに撃つと上段に乗り、奥へ引いているときに撃つと下段へ落ちる', () => {
+  /** from 〜 to の間だけ、まん中をねらって1枚ずつ撃つ。上段に乗った割合と、穴に入った割合 */
+  const shoot = (range: readonly [number, number]) => {
+    const sim = new MedalSim(R);
+    let shots = 0;
+    let deck = 0;
+    let holes = 0;
+    while (shots < 12) {
+      // 1枚ずつ、何もない台で見る
+      sim.clearAll();
+      sim.events = [];
+      const len = (range[1] - range[0] + 1) % 1;
+      const want = (range[0] + len * ((shots + 0.5) / 12)) % 1;
+      while (Math.abs(turnOf(sim) - want) > 0.004) sim.advance(1 / 60);
+      sim.apply({ c: 'launch', x: 0, side: shots % 2 ? 1 : -1 });
+      const evs = run(sim, ARM_TIME + 0.75);
+      const buf = finiteSnapshot(sim);
+      const hole = count(evs, 'hole') > 0;
+      if (hole) holes++;
+      else if (buf[H.nCoins] > 0 && buf[H.size + 2] > PUSHER_TOP - 0.1 && buf[H.size + 3] < buf[H.pusherFront] + 0.3) deck++;
+      shots++;
+    }
+    return { deck: deck / shots, holes: holes / shots };
+  };
+  const out = shoot(SHOT.deck);
+  const back = shoot(SHOT.hole);
+  assert.ok(out.deck >= 0.7, `出ているとき：上段に ${out.deck}`);
+  assert.equal(out.holes, 0);
+  assert.equal(back.deck, 0, `引いているとき：上段に ${back.deck}`);
+  assert.ok(back.holes > 0, `引いているとき：穴に ${back.holes}`);
+});
+
+test('上段：乗っていたメダルが下段へ落ちたら1回だけ知らせる。ふちに当たってはねただけなら知らせない', () => {
+  const sim = new MedalSim(R);
+  const slot = inner(sim).spawnCoin(0, 3, PUSHER_TOP + COIN.hh + 0.01, pusherFrontAt(0) - 1.2, 0, 0, 0, FLAT, STILL);
+  let evs = run(sim, 1);
+  assert.equal(count(evs, 'fall'), 0, '上段に乗っている間は知らせない');
+  // 手前へはじいて、ふちから落とす
+  inner(sim).bodies[slot]!.setLinvel({ x: 0, y: 4, z: 45 }, true);
+  evs = run(sim, 2);
+  const falls = evs.filter((e) => e.t === 'fall');
+  assert.equal(falls.length, 1, '落ちたら1回だけ');
+  assert.ok(falls[0].t === 'fall' && Math.abs(falls[0].x - 3) < 3, '落ちたところがわかる');
+  // ふちをかすめて落ちるだけのメダル
+  const b = new MedalSim(R);
+  inner(b).spawnCoin(0, 0, PUSHER_TOP + 3, pusherFrontAt(0) + 0.1, 0, 0, 12, FLAT, STILL);
+  assert.equal(count(run(b, 2), 'fall'), 0);
+});
+
+test('立ったまま止まったメダルは、少しすると倒れる（壁ぎわでも、レールから転がってきたあとでも）', () => {
+  const up = (sim: MedalSim) => {
+    const b = finiteSnapshot(sim);
+    const o = H.size + 4;
+    return Math.abs(1 - 2 * (b[o] * b[o] + b[o + 2] * b[o + 2]));
+  };
+  const at = (x: number, z: number, hx: number, hz: number, fresh: number) => {
+    const sim = new MedalSim(R);
+    const slot = inner(sim).spawnCoin(0, x, PUSHER_TOP + COIN.r + 0.01, z, 0, 0, 0, rollingQuat(hx, hz, 0, 0, { x: 0, y: 0, z: 0, w: 1 }), STILL);
+    inner(sim).fresh[slot] = fresh;
+    return sim;
+  };
+  // 上段のまん中・転がってきたばかり・横の壁ぎわ・奥の壁ぎわ
+  const z = pusherFrontAt(0) - 4;
+  for (const sim of [
+    at(0, z, 0, -1, 0),
+    at(4, z, 0, -1, 2.6),
+    at(FIELD.halfW - COIN.hh - 0.02, z, 0, -1, 0),
+    at(-FIELD.halfW + COIN.hh + 0.02, z, 0, -1, 0),
+    at(3, FIELD.backZ + COIN.hh + 0.02, 1, 0, 0),
+  ]) {
+    run(sim, 0.4);
+    assert.ok(up(sim) < 0.3, `はじめは立っている ${up(sim)}`);
+    run(sim, 6);
+    assert.ok(up(sim) > 0.9, `倒れている ${up(sim)}`);
+  }
+});
+
+test('上段：払い出しが奥に落ちてくると、押し出されて下段へ落ちる', () => {
+  const sim = new MedalSim(R);
+  sim.prewarm(160);
+  run(sim, PUSHER.period * 2);
+  const calm = count(run(sim, PUSHER.period * 4), 'fall');
+  sim.apply({ c: 'payout', n: 40 });
+  const busy = count(run(sim, PUSHER.period * 4), 'fall');
+  assert.ok(busy >= 15, `${busy} 枚`);
+  assert.ok(busy > calm, `払い出しなし ${calm} → あり ${busy}`);
 });
 
 test('前の版で奥の壁の裏に入りこんでいたメダルは、読み込むときに台の奥へ落としなおす', () => {

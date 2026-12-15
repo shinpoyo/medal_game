@@ -60,6 +60,7 @@ test('変な値は範囲に収める', () => {
   assert.equal(d.settings.showFps, true);
   assert.equal(d.stats.launched, 0);
   assert.equal(d.stats.won, 12);
+  assert.equal(d.stats.avalanches, 0, '前の版のセーブにない記録は 0 から');
   assert.equal(d.tips, 5);
 });
 
@@ -123,6 +124,8 @@ test('書いて読むと同じになる', () => {
   d.credits = 1234;
   d.level = 7;
   d.stats.jackpots = 2;
+  d.stats.avalanches = 5;
+  d.stats.bestAvalanche = 23;
   const field = { shape: FIELD_SHAPE, coins: [0, 1, 2, 0, 0, 0, 1, 0], balls: [], pusherPhase: 0.5, pending: 0 };
   d.field = field;
   d.bingo = 0b10101;
@@ -131,6 +134,8 @@ test('書いて読むと同じになる', () => {
   assert.equal(back.credits, 1234);
   assert.equal(back.level, 7);
   assert.equal(back.stats.jackpots, 2);
+  assert.equal(back.stats.avalanches, 5);
+  assert.equal(back.stats.bestAvalanche, 23);
   assert.deepEqual(back.field?.coins, field.coins);
   assert.equal(back.bingo, 0b10101);
   assert.ok(back.savedAt > 0);

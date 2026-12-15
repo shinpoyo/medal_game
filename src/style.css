@@ -478,6 +478,13 @@ input:focus-visible {
   font-size: clamp(44px, 15vw, 96px);
 }
 
+/* グラデーションは、箱の中にしか塗られない。斜めの文字がはみ出して欠けないように、塗る範囲だけ左右に広げる */
+.bn.gold .main,
+.bn.rainbow .main {
+  margin: 0 -0.2em;
+  padding: 0 0.2em;
+}
+
 @keyframes rainbow {
   to {
     background-position: 200% 0;
@@ -566,10 +573,63 @@ input:focus-visible {
   text-shadow: 0 0 8px rgba(255, 130, 30, 0.9);
 }
 
+/* 上段から続けて落ちている枚数（見えている間だけ、hud.ts がアニメーションで出す） */
+#deck-count {
+  position: absolute;
+  left: 0;
+  top: 0;
+  translate: -50% -50%;
+  opacity: 0;
+  font-family: var(--num);
+  font-weight: 900;
+  font-style: italic;
+  font-size: 24px;
+  color: #eaf8ff;
+  -webkit-text-stroke: 4px rgba(4, 18, 56, 0.9);
+  paint-order: stroke fill;
+  text-shadow: 0 0 10px #4fd0ff;
+}
+#deck-count.slide {
+  font-size: 38px;
+  color: #fff6d0;
+  -webkit-text-stroke: 5px rgba(60, 24, 0, 0.9);
+  text-shadow: 0 0 14px #ffb52e, 0 0 30px #ff7ae6;
+}
+
+/* 上段からどっと落ちた：星なだれ */
+.pop.slide {
+  font-family: var(--ja);
+  font-style: italic;
+  font-size: 32px;
+  letter-spacing: 0.02em;
+  color: #fff6d0;
+  -webkit-text-stroke: 5px rgba(60, 24, 0, 0.9);
+  paint-order: stroke fill;
+  text-shadow: 0 0 14px #ffb52e, 0 0 30px #ff7ae6;
+  animation: popIn 1.25s ease-out forwards;
+}
+.pop.slide.pay {
+  font-family: var(--num);
+  font-size: 28px;
+}
+
 .pop.lost {
   color: #ff8fa3;
   font-size: 14px;
   text-shadow: 0 0 8px rgba(255, 40, 80, 0.8);
+}
+
+/* 「動きを減らす」設定のとき：動かさずに、出して消す */
+@keyframes popStill {
+  0%,
+  75% {
+    opacity: 1;
+    translate: -50% -50%;
+  }
+  100% {
+    opacity: 0;
+    translate: -50% -50%;
+  }
 }
 
 @keyframes popUp {
@@ -1037,12 +1097,14 @@ input:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   .bn,
-  .pop,
   .hand,
   .start,
   #btn-auto[aria-pressed='true'] {
     animation-duration: 0.01s !important;
     animation-iteration-count: 1 !important;
+  }
+  .pop {
+    animation: popStill 1s linear forwards !important;
   }
 }
 
@@ -1103,6 +1165,17 @@ input:focus-visible {
   }
   #hint {
     bottom: calc(16px + var(--safe-b));
+  }
+  /* 台が小さいので、上段の文字も小さくする（となりの枚数と重ならないように） */
+  .pop.slide {
+    font-size: 22px;
+  }
+  .pop.slide.pay,
+  #deck-count.slide {
+    font-size: 25px;
+  }
+  #deck-count {
+    font-size: 18px;
   }
   .title-inner {
     gap: 4px;

@@ -48,8 +48,10 @@ interface Dbg {
     stats: { jackpots: number };
     debug: { bingoCell: number | null };
   };
+  machine: { onDeck: number };
   hole: () => void;
   near: () => void;
+  fall: (n?: number) => void;
   spin: (o: string, plan?: Record<string, unknown>) => void;
   jpc: (p: number, s: boolean) => void;
   bingo: (cell?: number) => void;
@@ -137,6 +139,24 @@ for (const dev of devices) {
     await page.evaluate(() => (window as unknown as { __medal: Dbg }).__medal.near());
     await sleep(120);
     await shot(page, dev, '3d-near');
+
+    // 上段：プッシャーが手前に出ているときに撃つと上段に乗る（ふちとねらいの輪が金色）
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.waitForFunction(() => (window as unknown as { __medal: Dbg }).__medal.machine.onDeck > 0.9, null, { timeout: 30000 });
+    await sleep(300);
+    await shot(page, dev, '3e-deck');
+    await page.mouse.up();
+    // 星なだれ：上段から続けて落ちる → 落ちた枚数の半分が下段に降る
+    await page.evaluate(async () => {
+      for (let i = 0; i < 18; i++) {
+        (window as unknown as { __medal: Dbg }).__medal.fall(1);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    });
+    await shot(page, dev, '3f-avalanche');
+    await sleep(1000);
+    await shot(page, dev, '3g-star-rain');
 
     // 保留変化・流れ星 → スーパーノヴァリーチ＋大きな星 → 金のカットイン → フィーバー
     await calm();

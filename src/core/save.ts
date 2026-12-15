@@ -45,6 +45,9 @@ export interface Stats {
   bingoLines: number;
   bingoFull: number;
   meteors: number;
+  /** 星なだれの回数と、1回でいちばん多く落とした枚数 */
+  avalanches: number;
+  bestAvalanche: number;
   maxCredits: number;
   playSec: number;
 }
@@ -92,6 +95,8 @@ export function defaultStats(): Stats {
     bingoLines: 0,
     bingoFull: 0,
     meteors: 0,
+    avalanches: 0,
+    bestAvalanche: 0,
     maxCredits: START_CREDITS,
     playSec: 0,
   };

@@ -48,6 +48,7 @@ export class Hud {
   private rescueBtn = $<HTMLButtonElement>('btn-rescue');
   private bannerEl = $('banner');
   private popupsEl = $('popups');
+  private deckCountEl = $('deck-count');
   private toastsEl = $('toasts');
   private hintEl = $('hint');
   private hintText = $('hint-text');
@@ -383,6 +384,25 @@ export class Hud {
     this.popupsEl.appendChild(el);
   }
 
+  /** 上段から続けて落ちている枚数。数がふえるたびにはねて、途切れると自然に消える（slide：星なだれの最中） */
+  deckCount(x: number, y: number, n: number, slide: boolean) {
+    const el = this.deckCountEl;
+    el.textContent = `×${n}`;
+    el.className = slide ? 'slide' : '';
+    el.style.left = `${x.toFixed(1)}px`;
+    el.style.top = `${y.toFixed(1)}px`;
+    for (const a of el.getAnimations()) a.cancel();
+    el.animate(
+      [
+        { opacity: 1, scale: 1.35 },
+        { opacity: 1, scale: 1, offset: 0.14 },
+        { opacity: 1, scale: 1, offset: 0.75 },
+        { opacity: 0, scale: 1 },
+      ],
+      { duration: slide ? 1300 : 900 },
+    );
+  }
+
   toast(html: string, cls = '', dur = 3.2) {
     while (this.toastsEl.childElementCount >= 2) this.toastsEl.firstElementChild?.remove();
     const el = document.createElement('div');
@@ -447,6 +467,7 @@ export class Hud {
       ['BALL POCKET', `${fmt(st.ballsWon)}回`],
       ['ビンゴ', `${fmt(st.bingoLines)}列（ぜんぶ ${fmt(st.bingoFull)}回）`],
       ['流星群', `${fmt(st.meteors)}回`],
+      ['星なだれ', st.avalanches > 0 ? `${fmt(st.avalanches)}回（最高 ${fmt(st.bestAvalanche)}枚）` : '0回'],
     ];
     const dl = $('stats');
     dl.textContent = '';

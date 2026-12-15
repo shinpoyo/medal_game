@@ -1,6 +1,7 @@
 // ゲームの進行（クレジット・スロット・フィーバー・JPチャンス・レベル）。
 // 画面や音には触らず、起きたことを events に積むだけ。物理への命令は cmd で送る。
 import {
+  AVALANCHE,
   BALL_FULL_PAYOUT,
   BALL_RETURN,
   BALL_SIDE_BONUS,
@@ -109,6 +110,10 @@ export type CoreEvent =
   | { e: 'holdLand'; index: number; color: HoldColor }
   /** もう少しで入るところだった */
   | { e: 'near'; x: number; y: number }
+  /** 上段から下段へ落ちた。n は続けて落ちた枚数（AVALANCHE.min になったら、星なだれの始まり） */
+  | { e: 'fall'; x: number; n: number }
+  /** 星なだれが落ち着いた。n 枚落ちて、pay 枚が降ってくる */
+  | { e: 'avalanche'; n: number; pay: number }
   | { e: 'holdChange'; from: HoldColor; to: HoldColor }
   | { e: 'notice'; kind: 'flash' | 'star' | 'gimmick'; n: number; spin: ActiveSpin }
   | { e: 'cutin'; color: CutinColor; spin: ActiveSpin }
@@ -178,6 +183,9 @@ export class GameCore {
   private sentAim = 0;
   private combo = 0;
   private comboLeft = 0;
+  /** 上段から続けて落ちている枚数と、途切れるまでの残り時間 */
+  private slide = 0;
+  private slideLeft = 0;
   private ballRespawns: number[] = [];
   private rng: Rng;
   private cmd: (c: SimCommand) => void;
@@ -242,6 +250,12 @@ export class GameCore {
     if (this.fever.active) {
       this.fever.left -= dt;
       if (this.fever.left <= 0) this.endFever();
+    }
+
+    // 上段から落ちるのが途切れた
+    if (this.slide > 0) {
+      this.slideLeft -= dt;
+      if (this.slideLeft <= 0) this.endSlide();
     }
 
     // ボールの戻り
@@ -369,6 +383,11 @@ export class GameCore {
         }
         case 'near':
           this.emit({ e: 'near', x: ev.x, y: ev.y });
+          break;
+        case 'fall':
+          this.slide++;
+          this.slideLeft = AVALANCHE.gap;
+          this.emit({ e: 'fall', x: ev.x, n: this.slide });
           break;
         case 'ballWin': {
           const pocket = Math.abs(ev.x) < BALL_POCKET.halfW;
@@ -545,6 +564,23 @@ export class GameCore {
     this.stats.meteors++;
     this.cmd({ c: 'rain', n, interval: METEOR.interval, silver: METEOR.silver, delay: METEOR.delay });
     this.emit({ e: 'meteorShower', source, value: METEOR.gold + METEOR.silver * 5 });
+  }
+
+  /** タイトル画面の間（台は動いているが、ゲームの時間は進まない）：上段から落ちた枚数をためない */
+  idle() {
+    this.slide = 0;
+  }
+
+  /** 上段から落ちるのが途切れたとき：たくさん落ちていたら「星なだれ」 */
+  private endSlide() {
+    const n = this.slide;
+    this.slide = 0;
+    if (n < AVALANCHE.min) return;
+    const pay = Math.floor(n * AVALANCHE.rate);
+    this.stats.avalanches++;
+    this.stats.bestAvalanche = Math.max(this.stats.bestAvalanche, n);
+    this.cmd({ c: 'rain', n: pay, interval: AVALANCHE.interval, delay: AVALANCHE.delay });
+    this.emit({ e: 'avalanche', n, pay });
   }
 
   private bingoDraw() {

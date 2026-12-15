@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  AVALANCHE,
   BALL_RETURN,
   BALL_SIDE_BONUS,
   BINGO,
@@ -174,6 +175,65 @@ test('「おしい」は知らせるだけで、保留もクレジットも変�
   assert.equal(g.holds, 0);
   assert.equal(g.credits, 100);
   assert.equal(g.stats.holeIns, 0);
+});
+
+const FALL: SimEvent = { t: 'fall', x: 1 };
+/** 上段から n 枚、0.1 秒おきに落とす */
+function fall(g: GameCore, n: number) {
+  for (let i = 0; i < n; i++) {
+    g.onSim([FALL]);
+    g.update(0.1);
+  }
+}
+
+test('星なだれ：上段から続けてたくさん落ちると、途切れたところで、落ちた枚数の半分が下段に降る', () => {
+  const { g, cmds } = setup();
+  fall(g, 15);
+  assert.ok(!has(g.events, 'avalanche'), '落ちている間は、まだ数えている');
+  assert.deepEqual(
+    only(g.events, 'fall').map((e) => e.n),
+    Array.from({ length: 15 }, (_, i) => i + 1),
+  );
+  g.update(AVALANCHE.gap);
+  const av = only(g.events, 'avalanche');
+  assert.deepEqual(av, [{ e: 'avalanche', n: 15, pay: Math.floor(15 * AVALANCHE.rate) }]);
+  const rain = cmds.filter((c) => c.c === 'rain') as Extract<SimCommand, { c: 'rain' }>[];
+  assert.equal(rain.length, 1);
+  assert.equal(rain[0].n, av[0].pay);
+  assert.equal(rain[0].silver ?? 0, 0);
+  assert.equal(g.stats.avalanches, 1);
+  assert.equal(g.stats.bestAvalanche, 15);
+  // もう一度、少ない枚数で起きても、最高は変わらない
+  fall(g, AVALANCHE.min);
+  g.update(AVALANCHE.gap);
+  assert.equal(g.stats.avalanches, 2);
+  assert.equal(g.stats.bestAvalanche, 15);
+});
+
+test('星なだれ：枚数がたりないときや、間があいて途切れたときは起きない', () => {
+  const { g, cmds } = setup();
+  fall(g, AVALANCHE.min - 1);
+  g.update(AVALANCHE.gap);
+  fall(g, AVALANCHE.min - 1);
+  g.update(AVALANCHE.gap);
+  assert.ok(!has(g.events, 'avalanche'));
+  assert.equal(cmds.length, 0);
+  assert.equal(g.stats.avalanches, 0);
+  // クレジットや保留は動かない
+  assert.equal(g.credits, 100);
+  assert.equal(g.holds, 0);
+});
+
+test('星なだれ：タイトル画面の間に落ちた分は、数えない', () => {
+  const { g, cmds } = setup();
+  for (let i = 0; i < 40; i++) {
+    g.onSim([FALL]);
+    g.idle();
+  }
+  assert.ok(only(g.events, 'fall').every((e) => e.n === 1));
+  for (let i = 0; i < 60; i++) g.update(1 / 60);
+  assert.ok(!has(g.events, 'avalanche'));
+  assert.equal(cmds.length, 0);
 });
 
 test('穴に入ると、決めた確率でビンゴのルーレットが回る（保留がいっぱいでも）', () => {

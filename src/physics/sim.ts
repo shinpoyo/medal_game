@@ -81,6 +81,18 @@ const FRESH_TIME = 2.6;
 /** 穴の口でこの秒数ゆれていたか、この深さ（正面からの距離）まで入りかけたのに、出てきてしまったら「おしい」 */
 const NEAR_TIME = 0.2;
 const NEAR_DEPTH = 0.35;
+/** 上段（プッシャーの上）にこのステップ数いたメダルが落ちたら「上段から落ちた」（ふちに当たってはねただけのものは数えない） */
+const DECK_STEPS = 15;
+/**
+ * 立ったまま止まったメダルは、この秒数（＋最大0.7秒のばらつき）で、そっと倒す。
+ * メダルのふちは平らなので、上段に転がり込んだメダルなどが、ほうっておくと何分も立っていることがある
+ */
+const STAND_TIME = 0.8;
+/** 面の向きの上下の成分がこれより小さければ「立っている」（75度より急）。速さ（cm/s）がこれより遅ければ「止まっている」 */
+const STAND_UP = 0.26;
+const STAND_SPEED = 14;
+/** 倒すときの回転の速さ（rad/s） */
+const TOPPLE = 5;
 /** レールの上で、前のメダルとあける間（cm） */
 const ROLL_GAP = 2.6;
 const TAU = Math.PI * 2;
@@ -239,6 +251,10 @@ export class MedalSim {
   private lip: Float32Array;
   /** 穴に入ったメダルを消すまでの時間 */
   private inT: Float32Array;
+  /** 上段にいたステップ数（255 まで） */
+  private deckT: Uint8Array;
+  /** 立ったまま止まっている秒数 */
+  private standT: Float32Array;
   private free: number[] = [];
   private queue: Spawn[] = [];
   private tv = { x: 0, y: 0, z: 0 };
@@ -262,6 +278,8 @@ export class MedalSim {
     this.fresh = new Float32Array(cap);
     this.lip = new Float32Array(cap);
     this.inT = new Float32Array(cap);
+    this.deckT = new Uint8Array(cap);
+    this.standT = new Float32Array(cap);
     for (let i = cap - 1; i >= 0; i--) this.free.push(i);
 
     // ---- 動かない部分 ----
@@ -372,6 +390,8 @@ export class MedalSim {
     this.fresh[slot] = 0;
     this.lip[slot] = 0;
     this.inT[slot] = 0;
+    this.deckT[slot] = 0;
+    this.standT[slot] = 0;
     this.coinCount++;
     return slot;
   }
@@ -481,7 +501,7 @@ export class MedalSim {
         break;
       }
       case 'rain': {
-        // プッシャーより手前のフィールドに降らせる（スターホールには入らない）
+        // 下段（プッシャーより手前）に降らせる（スターホールには入らない）
         const silver = Math.min(cmd.n, cmd.silver ?? 0);
         const delay = cmd.delay ?? 0;
         // 銀メダルは雨の中に散らばるように混ぜる
@@ -748,6 +768,22 @@ export class MedalSim {
         this.coinReturn(this.kinds[i], this.silent ? 0.05 : HOLE.returnDelay);
         continue;
       }
+      // 上段にのっていたメダルが、下段へ落ちた
+      if (y > PUSHER_TOP - 0.1) {
+        if (z < front + 0.2 && this.deckT[i] < 255) this.deckT[i]++;
+      } else if (y < PUSHER_TOP - 0.6 && this.deckT[i] > 0) {
+        if (this.deckT[i] >= DECK_STEPS && !this.silent) this.events.push({ t: 'fall', x });
+        this.deckT[i] = 0;
+      }
+      // 立ったまま止まっているメダルは、少ししたら倒す
+      const face = 1 - 2 * (r.x * r.x + r.z * r.z);
+      if (this.fresh[i] <= 0 && face < STAND_UP && face > -STAND_UP && v.x * v.x + v.y * v.y + v.z * v.z < STAND_SPEED * STAND_SPEED) {
+        this.standT[i] += dt;
+        if (this.standT[i] > STAND_TIME + (i % 8) * 0.1) {
+          this.standT[i] = 0;
+          this.topple(b, r, v, x, z);
+        }
+      } else this.standT[i] = 0;
       // いま転がってきたメダル：穴に近づいて、入るか、おしくも外れるか
       if (this.fresh[i] > 0) {
         this.fresh[i] -= dt;
@@ -757,7 +793,7 @@ export class MedalSim {
         const d = Math.sqrt(side * side + dz * dz);
         if (d < near) near = d;
         // 寝て止まったら、もう「転がってきたメダル」ではない。ふちで揺れているあいだは、まだ決まらない
-        const up = Math.abs(1 - 2 * (r.x * r.x + r.z * r.z));
+        const up = Math.abs(face);
         const sp2 = v.x * v.x + v.y * v.y + v.z * v.z;
         const onLip = side < HOLE.a && dz < 0.9;
         if (onLip) {
@@ -805,6 +841,23 @@ export class MedalSim {
   private settle(i: number) {
     this.fresh[i] = 0;
     this.bodies[i]!.collider(0).setCollisionGroups(COIN_SETTLED);
+  }
+
+  /** 立っているメダルを、いま傾いているほうへそっと倒す。壁ぎわでは、壁と反対のほうへ */
+  private topple(b: RAPIER.RigidBody, r: Quat, v: { x: number; y: number; z: number }, x: number, z: number) {
+    // 面の向き（水平の成分）
+    const nx = 2 * (r.x * r.y - r.w * r.z);
+    const nz = 2 * (r.y * r.z + r.w * r.x);
+    const len = Math.hypot(nx, nz) || 1;
+    let s = 1 - 2 * (r.x * r.x + r.z * r.z) > 0 ? -1 : 1;
+    if (Math.abs(x) > FIELD.halfW - COIN.r * 1.3 && Math.abs(nx) > len * 0.5) s = x * nx > 0 ? -1 : 1;
+    else if (z < FIELD.backZ + COIN.r * 1.3 && Math.abs(nz) > len * 0.5) s = nz > 0 ? 1 : -1;
+    const dx = (s * nx) / len;
+    const dz = (s * nz) / len;
+    // 下のふちを軸に、上がその向きへ倒れる回転
+    const w = b.angvel();
+    b.setAngvel({ x: w.x + TOPPLE * dz, y: w.y, z: w.z - TOPPLE * dx }, true);
+    b.setLinvel({ x: v.x + TOPPLE * COIN.r * dx, y: v.y, z: v.z + TOPPLE * COIN.r * dz }, true);
   }
 
   /** スターホールに入ったメダルはなくならず、少しあとで台の奥（プッシャーの上）に戻る */

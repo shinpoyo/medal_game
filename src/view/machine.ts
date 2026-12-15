@@ -1,6 +1,7 @@
 // メダルゲームの筐体（台）を組み立てる。動く部分（プッシャー・スターホール・レール・ガード・LED・役物）の更新もここ。
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { SHOT } from '../core/arm.ts';
 import { BACKWALL_BOTTOM, BALL_POCKET, FIELD, HOLE, PUSHER } from '../core/config.ts';
 import { BINGO_PANEL_TOP, BingoBoard } from './bingoBoard.ts';
 import { Gimmick } from './gimmick.ts';
@@ -46,6 +47,17 @@ interface Led {
 }
 
 const CHANCE_GOLD = new THREE.Color(3, 2.1, 0.4);
+/** 上段のふちの光：ふだん・いま撃つと上段に乗るとき・メダルが落ちたとき */
+const EDGE_IDLE = new THREE.Color(0.3, 1.7, 2.4);
+const EDGE_DECK = new THREE.Color(3.2, 2.0, 0.35);
+const EDGE_FALL = new THREE.Color(3.2, 3.0, 2.4);
+
+/** 1往復の中の t が、範囲の中にあれば 1。はしではなめらかに変わる */
+function windowGlow(t: number, [from, to]: readonly [number, number]): number {
+  const len = (to - from + 1) % 1;
+  const u = THREE.MathUtils.euclideanModulo(t - from, 1);
+  return THREE.MathUtils.smoothstep(u, 0, 0.04) * (1 - THREE.MathUtils.smoothstep(u, len - 0.04, len));
+}
 
 export class Machine {
   readonly root = new THREE.Group();
@@ -57,6 +69,8 @@ export class Machine {
   readonly portal = new BallPortal();
   private guards: THREE.Mesh[] = [];
   private pusherLed!: THREE.MeshBasicMaterial;
+  /** 上段のふち（正面の上の線） */
+  private edgeLed!: THREE.MeshBasicMaterial;
   private fieldMat!: THREE.MeshStandardMaterial;
   private winGlowMat!: THREE.MeshBasicMaterial;
   private pocketMat!: THREE.MeshBasicMaterial;
@@ -73,6 +87,11 @@ export class Machine {
   ballChance = 0;
   /** いま撃つと穴に入りやすいか（0〜1）。矢印の光で知らせる */
   private holeChance = 0;
+  /** いま撃つと上段に乗るか（0〜1）。上段のふちの光と、ねらいの輪で知らせる */
+  private deckChance = 0;
+  /** 上段からメダルが落ちた直後の光と、星なだれの残り時間 */
+  private edgeGlow = 0;
+  private slideT = 0;
   private lastFront = 0;
   /** プッシャーが奥へ引いているところか */
   private goingBack = false;
@@ -357,7 +376,8 @@ export class Machine {
     this.pusher.add(facePlate);
     this.pusher.add(this.hole.root);
     this.pusherLed = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.8, 2.4) });
-    const ledTop = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2 - 0.4, 0.14, 0.1), this.pusherLed);
+    this.edgeLed = new THREE.MeshBasicMaterial({ color: EDGE_IDLE.clone() });
+    const ledTop = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2 - 0.4, 0.14, 0.1), this.edgeLed);
     ledTop.position.set(0, ph - 0.2, D + 0.03);
     this.pusher.add(ledTop);
     const led2 = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2 - 0.4, 0.12, 0.1), this.pusherLed);
@@ -472,6 +492,11 @@ export class Machine {
   onLost(x: number) {
     this.slotGlow[x < 0 ? 0 : 1] = 1.4;
   }
+  /** 上段から1枚落ちた（slide：星なだれの最中） */
+  onFall(slide: boolean) {
+    this.edgeGlow = Math.min(1.2, this.edgeGlow + 0.4);
+    if (slide) this.slideT = 0.9;
+  }
 
   // ------------------------------------------------------------------
   // 毎フレーム
@@ -483,8 +508,8 @@ export class Machine {
 
   updateKinematics(pusherFront: number, guard: number) {
     this.pusher.position.z = pusherFront - PUSHER.depth / 2;
-    // 撃つと入りやすいのは、奥へ引くとき。1往復を 0〜1 で表すと（0.5 = まん中を奥へ、0.75 = いちばん奥）0.58〜0.92。
-    // 見てから指が動くまでの約0.2秒だけ、早めに光らせて、早めに消す
+    // いま1往復のどこか（0.25 = いちばん手前、0.5 = まん中を奥へ、0.75 = いちばん奥）。
+    // 出ているときに撃つと上段に乗り、奥へ引くときに撃つと穴に入りやすい
     const q = Math.asin(THREE.MathUtils.clamp((PUSHER.frontMid - pusherFront) / PUSHER.stroke, -1, 1)) / (Math.PI * 2);
     // 物理の返事がおくれて同じ位置のままのコマでは、向きを変えない（矢印がちらつくため）
     if (pusherFront !== this.lastFront) this.goingBack = pusherFront < this.lastFront;
@@ -492,13 +517,21 @@ export class Machine {
     let turn = this.goingBack ? 0.5 + q : 1 - q;
     // フィーバー中（横の穴がふさがっている間）はプッシャーが速いので、転がって着くまでに進む分（約0.7秒）を足す
     if (guard > 0.5) turn += 0.7 * (1 / PUSHER.periodFever - 1 / PUSHER.period);
-    this.holeChance = THREE.MathUtils.smoothstep(turn, 0.52, 0.57) * (1 - THREE.MathUtils.smoothstep(turn, 0.85, 0.9));
+    // 見てから指が動くまでの約0.2秒だけ、早めに光らせて、早めに消す
+    turn += 0.2 / PUSHER.period;
+    this.holeChance = windowGlow(turn, SHOT.hole);
+    this.deckChance = windowGlow(turn, SHOT.deck);
     const pitW = FIELD.halfW - FIELD.slotInner;
     for (const g of this.guards) {
       const s = g.userData.side as number;
       g.position.x = s * (FIELD.halfW + pitW / 2 - pitW * guard);
       g.visible = guard > 0.01;
     }
+  }
+
+  /** いま撃つと上段に乗るか（0〜1） */
+  get onDeck(): number {
+    return this.deckChance;
   }
 
   /** holeNear：穴に一番近い「転がってきたメダル」までの距離／ full：保留がいっぱい */
@@ -521,8 +554,18 @@ export class Machine {
     this.pocketMat.color.setRGB(2.0 * pk, 1.3 * pk, 0.35 * pk);
     const mode = this.lightMode;
     // プッシャーの LED
-    if (mode === 'fever' || mode === 'jackpot') this.pusherLed.color.setHSL((t * 0.6) % 1, 1, 0.55).multiplyScalar(2.2);
+    const party = mode === 'fever' || mode === 'jackpot';
+    if (party) this.pusherLed.color.setHSL((t * 0.6) % 1, 1, 0.55).multiplyScalar(2.2);
     else this.pusherLed.color.setRGB(0.3, 1.6 + 0.4 * Math.sin(t * 2), 2.4);
+    // 上段のふち：いま撃つと上段に乗るときは金色、メダルが落ちると白く光る。星なだれの間は虹色
+    this.edgeGlow = Math.max(0, this.edgeGlow - dt * 3.2);
+    this.slideT = Math.max(0, this.slideT - dt);
+    if (this.slideT > 0) this.edgeLed.color.setHSL((t * 1.6) % 1, 1, 0.6).multiplyScalar(2.8);
+    else {
+      if (party) this.edgeLed.color.copy(this.pusherLed.color);
+      else this.edgeLed.color.copy(EDGE_IDLE).lerp(EDGE_DECK, this.deckChance * (0.8 + 0.2 * Math.sin(t * 14)));
+      this.edgeLed.color.lerp(EDGE_FALL, Math.min(1, this.edgeGlow));
+    }
     this.fieldMat.emissiveIntensity = mode === 'fever' ? 0.75 + 0.25 * Math.sin(t * 6) : 0.5 + 0.06 * Math.sin(t * 1.3);
     this.logoMat.color.setScalar(1.15 + 0.12 * Math.sin(t * 2.2) + (mode === 'jackpot' ? 0.4 * Math.sin(t * 20) : 0));
 

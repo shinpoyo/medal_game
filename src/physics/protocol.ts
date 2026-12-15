@@ -6,6 +6,7 @@ export type SimEvent =
   | { t: 'lost'; kind: number; x: number } // 横穴に落ちた
   | { t: 'hole'; x: number; y: number; rolled: boolean } // スターホールに入った（rolled：レールから転がってきてそのまま入った）
   | { t: 'near'; x: number; y: number } // 転がってきて、穴のすぐそばまで行ったのに入らなかった
+  | { t: 'fall'; x: number } // 上段（プッシャーの上）から下段へ落ちた
   | { t: 'ballWin'; x: number } // ボールが手前に落ちた
   | { t: 'escape'; kind: number; ball: boolean }; // 物理の破綻で台の外に出た（返却する）
 

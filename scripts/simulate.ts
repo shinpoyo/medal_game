@@ -1,12 +1,14 @@
 // 物理とゲーム進行をまとめて早回しし、払い戻し率（RTP）などを測る。
-//   node scripts/simulate.ts [分] [random|center|timed|side|sweep] [seed]
-//   random：でたらめに左右 / center：まん中をねらって押しっぱなし / timed：まん中で、プッシャーが引ききるころだけ撃つ
+//   node scripts/simulate.ts [分] [random|center|timed|both|deck|side|sweep] [seed]
+//   random：でたらめに左右 / center：まん中をねらって押しっぱなし
+//   timed：まん中で、穴に入りやすいときだけ撃つ / deck：上段に乗るときだけ撃つ / both：その両方で撃つ（どちらにもならないときは休む）
 //   side：左右の端ばかり / sweep：ゆっくり左右に動かす
 import { MedalSim } from '../src/physics/sim.ts';
 import { GameCore } from '../src/core/game.ts';
 import { defaultSave } from '../src/core/save.ts';
 import { makeRng } from '../src/core/rng.ts';
 import { ARM } from '../src/core/config.ts';
+import { SHOT, inTurn } from '../src/core/arm.ts';
 import type { SimCommand } from '../src/physics/protocol.ts';
 
 import * as balance from '../src/core/balance.ts';
@@ -45,6 +47,8 @@ let holes = 0;
 let holeOverflow = 0;
 let bingoPay = 0;
 let meteorValue = 0;
+let falls = 0;
+let avalanchePay = 0;
 
 const dt = sim.dt;
 const steps = Math.round((minutes * 60) / dt);
@@ -54,14 +58,14 @@ for (let s = 0; s < steps; s++) {
   // ねらい
   if (s % 15 === 0) {
     if (strategy === 'random') core.aim = Math.random() * 2 - 1;
-    else if (strategy === 'center' || strategy === 'timed') core.aim = (Math.random() - 0.5) * 0.2;
+    else if (['center', 'timed', 'both', 'deck'].includes(strategy)) core.aim = (Math.random() - 0.5) * 0.2;
     else if (strategy === 'side') core.aim = (Math.random() < 0.5 ? -1 : 1) * (0.6 + Math.random() * 0.4);
     else core.aim = Math.sin(s * dt * 0.7);
   }
-  if (strategy === 'timed') {
-    const turn = (sim.pusherPhase / (Math.PI * 2)) % 1;
-    core.trigger = turn > 0.6 && turn < 0.9;
-  }
+  const turn = (sim.pusherPhase / (Math.PI * 2)) % 1;
+  if (strategy === 'timed') core.trigger = inTurn(turn, SHOT.hole);
+  else if (strategy === 'deck') core.trigger = inTurn(turn, SHOT.deck);
+  else if (strategy === 'both') core.trigger = inTurn(turn, SHOT.hole) || inTurn(turn, SHOT.deck);
   core.update(dt);
   for (const c of cmds) sim.apply(c);
   cmds.length = 0;
@@ -85,6 +89,8 @@ for (let s = 0; s < steps; s++) {
     }
     if (ev.e === 'bingo') bingoPay += ev.pay;
     if (ev.e === 'meteorShower') meteorValue += ev.value;
+    if (ev.e === 'fall') falls++;
+    if (ev.e === 'avalanche') avalanchePay += ev.pay;
   }
   core.events.length = 0;
   if (s > 0 && s % (60 * 60 * 2) === 0) {
@@ -105,6 +111,9 @@ console.log(
 );
 console.log(
   `payout total ${payoutTotal} (${((payoutTotal / L) * 100).toFixed(1)}% of launched; bingo ${bingoPay}), meteor ${meteorValue} (${((meteorValue / L) * 100).toFixed(1)}%), jackpots ${jackpotTotal}`,
+);
+console.log(
+  `falls ${falls} (${(falls / minutes).toFixed(1)}/min), avalanches ${core.stats.avalanches} (${(core.stats.avalanches / minutes).toFixed(2)}/min, best ${core.stats.bestAvalanche}), avalanche pay ${avalanchePay} (${((avalanchePay / L) * 100).toFixed(1)}%)`,
 );
 console.log(`bingo lines ${core.stats.bingoLines}, full ${core.stats.bingoFull}, meteors ${core.stats.meteors}`);
 console.log(`fever time ${(feverTime / 60).toFixed(1)}min, jpc ${core.stats.jpChances}, jp ${core.stats.jackpots}, balls won ${core.stats.ballsWon}`);
