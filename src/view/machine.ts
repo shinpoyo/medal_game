@@ -49,7 +49,7 @@ interface Led {
 const CHANCE_GOLD = new THREE.Color(3, 2.1, 0.4);
 /** 上段のふちの光：ふだん・いま撃つと上段に乗るとき・メダルが落ちたとき */
 const EDGE_IDLE = new THREE.Color(0.3, 1.7, 2.4);
-const EDGE_DECK = new THREE.Color(3.2, 2.0, 0.35);
+const EDGE_DECK = new THREE.Color(2.6, 1.3, 0.02);
 const EDGE_FALL = new THREE.Color(3.2, 3.0, 2.4);
 
 /** 1往復の中の t が、範囲の中にあれば 1。はしではなめらかに変わる */
@@ -71,6 +71,7 @@ export class Machine {
   private pusherLed!: THREE.MeshBasicMaterial;
   /** 上段のふち（正面の上の線） */
   private edgeLed!: THREE.MeshBasicMaterial;
+  private edgeBar!: THREE.Mesh;
   private fieldMat!: THREE.MeshStandardMaterial;
   private winGlowMat!: THREE.MeshBasicMaterial;
   private pocketMat!: THREE.MeshBasicMaterial;
@@ -377,9 +378,9 @@ export class Machine {
     this.pusher.add(this.hole.root);
     this.pusherLed = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.8, 2.4) });
     this.edgeLed = new THREE.MeshBasicMaterial({ color: EDGE_IDLE.clone() });
-    const ledTop = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2 - 0.4, 0.14, 0.1), this.edgeLed);
-    ledTop.position.set(0, ph - 0.2, D + 0.03);
-    this.pusher.add(ledTop);
+    this.edgeBar = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2 - 0.4, 0.14, 0.1), this.edgeLed);
+    this.edgeBar.position.set(0, ph - 0.2, D + 0.03);
+    this.pusher.add(this.edgeBar);
     const led2 = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2 - 0.4, 0.12, 0.1), this.pusherLed);
     led2.position.set(0, -ph + 0.2, D + 0.03);
     this.pusher.add(led2);
@@ -562,10 +563,12 @@ export class Machine {
     this.slideT = Math.max(0, this.slideT - dt);
     if (this.slideT > 0) this.edgeLed.color.setHSL((t * 1.6) % 1, 1, 0.6).multiplyScalar(2.8);
     else {
-      if (party) this.edgeLed.color.copy(this.pusherLed.color);
-      else this.edgeLed.color.copy(EDGE_IDLE).lerp(EDGE_DECK, this.deckChance * (0.8 + 0.2 * Math.sin(t * 14)));
+      // 水色と金色をまぜると白っぽくなるので、金色になりきったら、明るさだけをゆらす
+      this.edgeLed.color.copy(party ? this.pusherLed.color : EDGE_IDLE).lerp(EDGE_DECK, this.deckChance);
+      this.edgeLed.color.multiplyScalar(1 + this.deckChance * 0.25 * Math.sin(t * 14));
       this.edgeLed.color.lerp(EDGE_FALL, Math.min(1, this.edgeGlow));
     }
+    this.edgeBar.scale.y = 1 + this.deckChance * 1.2;
     this.fieldMat.emissiveIntensity = mode === 'fever' ? 0.75 + 0.25 * Math.sin(t * 6) : 0.5 + 0.06 * Math.sin(t * 1.3);
     this.logoMat.color.setScalar(1.15 + 0.12 * Math.sin(t * 2.2) + (mode === 'jackpot' ? 0.4 * Math.sin(t * 20) : 0));
 
