@@ -2,11 +2,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  BALL_RETURN,
   BALL_SIDE_BONUS,
   BINGO,
   DAILY_BONUS,
   FEVER,
+  FIRE_INTERVAL,
+  HOLD_FLIGHT,
   JP_BASE,
+  JP_PER_FULL_HOLE,
   JP_PER_LAUNCH,
   MAX_HOLDS,
   METEOR,
@@ -16,11 +20,11 @@ import {
   expToNext,
 } from '../src/core/balance.ts';
 import { BINGO_FULL } from '../src/core/bingo.ts';
-import { BALL_INTRO, BALL_POCKET } from '../src/core/config.ts';
+import { BALL_INTRO, BALL_POCKET, HOLE } from '../src/core/config.ts';
 import { GameCore, type CoreEvent } from '../src/core/game.ts';
 import { makeRng } from '../src/core/rng.ts';
 import { defaultSave } from '../src/core/save.ts';
-import type { SimCommand } from '../src/physics/protocol.ts';
+import type { SimCommand, SimEvent } from '../src/physics/protocol.ts';
 
 function setup(credits = 100) {
   const cmds: SimCommand[] = [];
@@ -32,6 +36,10 @@ function setup(credits = 100) {
 }
 
 const has = (evs: CoreEvent[], e: CoreEvent['e']) => evs.some((x) => x.e === e);
+const only = <K extends CoreEvent['e']>(evs: CoreEvent[], e: K) => evs.filter((x) => x.e === e) as Extract<CoreEvent, { e: K }>[];
+
+/** メダルが穴に入った、という物理からの知らせ */
+const HOLE_IN: SimEvent = { t: 'hole', x: 0, y: HOLE.cy, rolled: true };
 
 /** スロットが止まるまで時間を進める */
 function runSpin(g: GameCore) {
@@ -44,7 +52,7 @@ test('発射するとクレジットが1減り、JPがたまり、物理に命�
   g.tap();
   assert.equal(g.credits, 99);
   assert.ok(Math.abs(g.jpPool - (JP_BASE + JP_PER_LAUNCH)) < 1e-9);
-  assert.deepEqual(cmds[0], { c: 'launch', x: 5 });
+  assert.deepEqual(cmds[0], { c: 'launch', x: 5, side: 1 });
   assert.ok(has(g.events, 'launch'));
 });
 
@@ -52,8 +60,34 @@ test('押しっぱなしで一定の間隔で発射する', () => {
   const { g } = setup();
   g.trigger = true;
   for (let i = 0; i < 60 * 3; i++) g.update(1 / 60);
-  // 0.3 秒ごと → 3秒で 10 枚前後
-  assert.ok(g.stats.launched >= 9 && g.stats.launched <= 11, String(g.stats.launched));
+  const want = 3 / FIRE_INTERVAL;
+  assert.ok(Math.abs(g.stats.launched - want) <= 1, `${g.stats.launched} / ${want}`);
+});
+
+test('まん中をねらうと左右のレールを交互に使い、端をねらうと近いほうのレールだけを使う', () => {
+  const { g, cmds } = setup(1000);
+  const sides = (aim: number) => {
+    cmds.length = 0;
+    g.aim = aim;
+    for (let i = 0; i < 4; i++) {
+      g.launch();
+    }
+    return cmds.flatMap((c) => (c.c === 'launch' ? [c.side] : []));
+  };
+  const mid = sides(0);
+  assert.equal(new Set(mid).size, 2);
+  for (let i = 1; i < mid.length; i++) assert.notEqual(mid[i], mid[i - 1]);
+  assert.deepEqual(sides(-0.9), [-1, -1, -1, -1]);
+  assert.deepEqual(sides(0.9), [1, 1, 1, 1]);
+});
+
+test('指を動かすと、撃っていなくてもレールの向きが変わる', () => {
+  const { g, cmds } = setup();
+  g.update(1 / 60);
+  assert.equal(cmds.length, 0, '動いていなければ命令は出さない');
+  g.aim = 0.3;
+  g.update(1 / 60);
+  assert.deepEqual(cmds, [{ c: 'aim', x: 3 }]);
 });
 
 test('メダルがないと発射できず、知らせは間をあけて出す', () => {
@@ -84,24 +118,70 @@ test('手前に落ちたメダルはクレジットに入る（銀は5枚分）'
 
 test('STAR HOLE に入ると保留がたまり、4つで止まる。ビンゴは毎回進む', () => {
   const { g } = setup();
-  for (let i = 0; i < MAX_HOLDS + 2; i++) g.onSim([{ t: 'hole', x: 0 }]);
+  const jp = g.jpPool;
+  for (let i = 0; i < MAX_HOLDS + 2; i++) g.onSim([HOLE_IN]);
   assert.equal(g.holds, MAX_HOLDS);
   assert.equal(g.stats.holeIns, MAX_HOLDS + 2);
-  const holes = g.events.filter((e) => e.e === 'hole') as Extract<CoreEvent, { e: 'hole' }>[];
+  const holes = only(g.events, 'hole');
   assert.equal(holes.filter((e) => e.accepted).length, MAX_HOLDS);
   assert.equal(holes.filter((e) => !e.accepted).length, 2);
   assert.ok(holes.filter((e) => !e.accepted).every((e) => e.color === null));
   // 入った保留の色は、保留の「はじめの色」と同じ
-  holes.filter((e) => e.accepted).forEach((e, i) => assert.equal(e.color, g.holdQueue[i].plan.firstColor));
+  holes.filter((e) => e.accepted).forEach((e, i) => assert.equal(e.color, g.incoming[i].hold.plan.firstColor));
   assert.ok(g.events.filter((e) => e.e === 'bingo').length <= MAX_HOLDS + 2);
+  // いっぱいのときに入った分は、むだにならずにジャックポットへ
+  assert.equal(g.jpPool, jp + JP_PER_FULL_HOLE * 2);
+  assert.ok(holes.every((e) => e.jp === (e.accepted ? 0 : JP_PER_FULL_HOLE)));
+});
+
+test('穴に入ると、星が液晶まで飛んでから保留がともり、それからスロットが回る', () => {
+  const { g } = setup();
+  g.onSim([HOLE_IN]);
+  assert.equal(g.holds, 1, '飛んでいる間も、保留の数には入れる');
+  assert.equal(g.holdQueue.length, 0);
+  const hole = only(g.events, 'hole')[0];
+  assert.equal(g.holdSlot(hole.id), 0);
+  for (let t = 0; t < HOLD_FLIGHT - 0.05; t += 1 / 60) g.update(1 / 60);
+  assert.ok(!has(g.events, 'holdLand'), 'まだ飛んでいる');
+  assert.equal(g.spin, null, '着くまでは回らない');
+  for (let i = 0; i < 6; i++) g.update(1 / 60);
+  const land = only(g.events, 'holdLand')[0];
+  assert.deepEqual([land.index, land.color], [0, hole.color]);
+  assert.ok(g.spin);
+  const order = g.events.map((e) => e.e).filter((e) => ['hole', 'holdLand', 'spinStart'].includes(e));
+  assert.deepEqual(order, ['hole', 'holdLand', 'spinStart']);
+});
+
+test('つづけて入ると ×2、×3 と数える。間があくと1に戻る', () => {
+  const { g } = setup();
+  g.onSim([HOLE_IN]);
+  g.update(1);
+  g.onSim([HOLE_IN]);
+  g.update(1);
+  g.onSim([HOLE_IN]);
+  for (let i = 0; i < 60 * 4; i++) g.update(1 / 60);
+  g.onSim([HOLE_IN]);
+  assert.deepEqual(
+    only(g.events, 'hole').map((e) => e.combo),
+    [1, 2, 3, 1],
+  );
+});
+
+test('「おしい」は知らせるだけで、保留もクレジットも変わらない', () => {
+  const { g } = setup();
+  g.onSim([{ t: 'near', x: 2, y: 1 }]);
+  assert.ok(has(g.events, 'near'));
+  assert.equal(g.holds, 0);
+  assert.equal(g.credits, 100);
+  assert.equal(g.stats.holeIns, 0);
 });
 
 test('穴に入ると、決めた確率でビンゴのルーレットが回る（保留がいっぱいでも）', () => {
   const { g } = setup();
   const n = 4000;
   for (let i = 0; i < n; i++) {
-    g.onSim([{ t: 'hole', x: 0 }]);
-    g.holdQueue.length = 0;
+    g.onSim([HOLE_IN]);
+    g.incoming.length = 0;
     g.bingo = 0;
   }
   const draws = g.events.filter((e) => e.e === 'bingo').length;
@@ -199,7 +279,7 @@ test('ボールが BALL POCKET に落ちるとJPチャンス、外ならボー�
   const p = cmds.filter((c) => c.c === 'payout') as Extract<SimCommand, { c: 'payout' }>[];
   assert.equal(p.at(-1)?.n, BALL_SIDE_BONUS);
   // いつものボールは少しあとで戻ってくる
-  for (let i = 0; i < 60 * 6; i++) g.update(1 / 60);
+  for (let i = 0; i < 60 * (BALL_RETURN + 1); i++) g.update(1 / 60);
   assert.ok(cmds.filter((c) => c.c === 'ball').length >= 1);
 });
 
@@ -243,6 +323,9 @@ test('セーブ：回っている途中のスロットは保留に戻す', () =>
   assert.equal(g.holds, 1);
   const s = g.toSave();
   assert.equal(s.holds, 2);
+  // 液晶へ飛んでいる途中の星も、保留として残す
+  g.onSim([HOLE_IN]);
+  assert.equal(g.toSave().holds, 3);
 });
 
 test('セーブから再開するとフィーバーの続きから', () => {
@@ -312,7 +395,7 @@ test('ビンゴ：1列そろうと払い出し、ぜんぶ開くと流星群が�
   // 0,1 が開いている → 2 を開けると上の列がそろう
   g.bingo = 0b11;
   g.debug.bingoCell = 2;
-  g.onSim([{ t: 'hole', x: 0 }]);
+  g.onSim([HOLE_IN]);
   const b1 = g.events.find((e) => e.e === 'bingo') as Extract<CoreEvent, { e: 'bingo' }>;
   assert.deepEqual(b1.draw.lines, [0]);
   assert.equal(b1.pay, BINGO.linePay);
@@ -321,7 +404,7 @@ test('ビンゴ：1列そろうと払い出し、ぜんぶ開くと流星群が�
   g.events = [];
   g.bingo = BINGO_FULL & ~(1 << 4);
   g.debug.bingoCell = 4;
-  g.onSim([{ t: 'hole', x: 0 }]);
+  g.onSim([HOLE_IN]);
   const b2 = g.events.find((e) => e.e === 'bingo') as Extract<CoreEvent, { e: 'bingo' }>;
   assert.ok(b2.draw.full);
   // まん中のマスは4列（縦・横・ななめ2本）にかかる
@@ -337,7 +420,7 @@ test('ビンゴ：開いているマスに当たっても何も起きない（�
   const { g } = setup();
   g.bingo = 0b1;
   g.debug.bingoCell = 0;
-  g.onSim([{ t: 'hole', x: 0 }]);
+  g.onSim([HOLE_IN]);
   const b = g.events.find((e) => e.e === 'bingo') as Extract<CoreEvent, { e: 'bingo' }>;
   assert.equal(b.draw.hit, false);
   assert.equal(b.pay, 0);

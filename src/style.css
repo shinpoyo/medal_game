@@ -527,6 +527,45 @@ input:focus-visible {
   text-shadow: 0 0 10px rgba(140, 200, 255, 0.95), 0 2px 2px rgba(0, 0, 0, 0.6);
 }
 
+/* 穴に入った */
+.pop.in {
+  --glow: #b48bff;
+  font-style: italic;
+  font-size: 40px;
+  letter-spacing: 0.02em;
+  color: #fff;
+  -webkit-text-stroke: 5px rgba(24, 6, 60, 0.9);
+  paint-order: stroke fill;
+  text-shadow: 0 0 14px var(--glow), 0 0 30px var(--glow);
+  animation: popIn 1.05s ease-out forwards;
+}
+
+.pop.in.blue {
+  --glow: #3fa9ff;
+}
+.pop.in.green {
+  --glow: #3dff8a;
+}
+.pop.in.red {
+  --glow: #ff3355;
+}
+.pop.in.gold {
+  --glow: #ffc23f;
+}
+.pop.in.rainbow {
+  --glow: #ff7ae6;
+}
+
+/* もう少しで入るところだった */
+.pop.near {
+  font-family: var(--ja);
+  font-size: 17px;
+  color: #ffd9b0;
+  -webkit-text-stroke: 3px rgba(40, 10, 0, 0.85);
+  paint-order: stroke fill;
+  text-shadow: 0 0 8px rgba(255, 130, 30, 0.9);
+}
+
 .pop.lost {
   color: #ff8fa3;
   font-size: 14px;
@@ -547,6 +586,30 @@ input:focus-visible {
     opacity: 0;
     translate: -50% -46px;
     scale: 1;
+  }
+}
+
+@keyframes popIn {
+  0% {
+    opacity: 0;
+    translate: -50% -40%;
+    scale: 0.3;
+  }
+  12% {
+    opacity: 1;
+    scale: 1.35;
+  }
+  24% {
+    scale: 1;
+  }
+  70% {
+    opacity: 1;
+    translate: -50% -70%;
+  }
+  100% {
+    opacity: 0;
+    translate: -50% -110%;
+    scale: 0.9;
   }
 }
 
@@ -990,6 +1053,17 @@ input:focus-visible {
   }
   .chip.jp b {
     font-size: 24px;
+  }
+}
+
+/* 横長の画面（PC・横向きのスマホ）では、説明を台の左のあいた所に出して、液晶をかくさない */
+@media (min-aspect-ratio: 3/2) {
+  #toasts {
+    left: auto;
+    right: calc(50% + 34vh);
+    top: 24vh;
+    transform: none;
+    width: min(300px, calc(50vw - 36vh));
   }
 }
 

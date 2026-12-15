@@ -40,7 +40,16 @@ const devices: Device[] = [
 
 /** ?debug で出てくる入口（必要なところだけ） */
 interface Dbg {
-  game: { spin: { t: number; stopped: boolean[] } | null; holdQueue: unknown[] };
+  game: {
+    spin: { t: number; stopped: boolean[] } | null;
+    holdQueue: unknown[];
+    incoming: unknown[];
+    jpc: { t: number } | null;
+    stats: { jackpots: number };
+    debug: { bingoCell: number | null };
+  };
+  hole: () => void;
+  near: () => void;
   spin: (o: string, plan?: Record<string, unknown>) => void;
   jpc: (p: number, s: boolean) => void;
   bingo: (cell?: number) => void;
@@ -108,12 +117,26 @@ for (const dev of devices) {
     const calm = async () => {
       await page.waitForFunction(() => !(window as unknown as { __medal: Dbg }).__medal.game.spin, null, { timeout: 30000 });
       await page.evaluate(() => {
-        (window as unknown as { __medal: Dbg }).__medal.game.holdQueue.length = 0;
+        const g = (window as unknown as { __medal: Dbg }).__medal.game;
+        g.holdQueue.length = 0;
+        g.incoming.length = 0;
       });
     };
     // スロットが t 秒まで回ったら（もう終わっていたら、すぐ）
     const atSpin = (t: number) =>
       page.waitForFunction((tt) => ((window as unknown as { __medal: Dbg }).__medal.game.spin?.t ?? 99) >= tt, t, { timeout: 30000 });
+
+    // 穴に入った瞬間 → 星が液晶へ飛ぶ → 保留がともる。それから「おしい！」
+    await calm();
+    await page.evaluate(() => (window as unknown as { __medal: Dbg }).__medal.hole());
+    await sleep(80);
+    await shot(page, dev, '3b-in');
+    await sleep(130);
+    await shot(page, dev, '3c-star');
+    await sleep(900);
+    await page.evaluate(() => (window as unknown as { __medal: Dbg }).__medal.near());
+    await sleep(120);
+    await shot(page, dev, '3d-near');
 
     // 保留変化・流れ星 → スーパーノヴァリーチ＋大きな星 → 金のカットイン → フィーバー
     await calm();
@@ -164,11 +187,17 @@ for (const dev of devices) {
     await sleep(800);
     await shot(page, dev, '8b-ball-land');
 
-    // JPチャンス → ジャックポット
-    await page.evaluate(() => (window as unknown as { __medal: Dbg }).__medal.jpc(0, true));
-    await sleep(3500);
+    // JPチャンス → ジャックポット（ほかのスロットが回っていると後回しになるので、空にしてから）
+    await calm();
+    const before = await page.evaluate(() => {
+      const m = (window as unknown as { __medal: Dbg }).__medal;
+      m.jpc(0, true);
+      return m.game.stats.jackpots;
+    });
+    await page.waitForFunction(() => ((window as unknown as { __medal: Dbg }).__medal.game.jpc?.t ?? 0) >= 3, null, { timeout: 30000 });
     await shot(page, dev, '9a-jpc');
-    await sleep(4200);
+    await page.waitForFunction((n) => (window as unknown as { __medal: Dbg }).__medal.game.stats.jackpots > n, before, { timeout: 30000 });
+    await sleep(900);
     await shot(page, dev, '9b-jackpot');
     await sleep(5000);
   }

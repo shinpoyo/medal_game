@@ -264,11 +264,8 @@ export function brushedTexture(size = 512, tint = '#c9d3e6') {
   return t;
 }
 
-/**
- * プッシャー上面の模様。holeV はスターホールの位置（v：0 が手前の縁、1 が奥）。
- * 穴に向かって集まる矢印と、穴のまわりの光る輪を描く。
- */
-export function pusherTopTexture(w = 1024, h = 1024, holeV = 0.125) {
+/** プッシャーの上面：磨いた金属。矢印は手前（メダルが落ちる方）を向く */
+export function pusherTopTexture(w = 1024, h = 1024) {
   const [c, ctx] = canvas(w, h);
   const g = ctx.createLinearGradient(0, 0, 0, h);
   g.addColorStop(0, '#8a9bc0');
@@ -280,48 +277,122 @@ export function pusherTopTexture(w = 1024, h = 1024, holeV = 0.125) {
     ctx.fillStyle = Math.random() < 0.5 ? `rgba(255,255,255,${Math.random() * 0.14})` : `rgba(20,30,60,${Math.random() * 0.1})`;
     ctx.fillRect(0, y, w, 1 + Math.random());
   }
-  const hx = w / 2;
-  const hy = (1 - holeV) * h;
-  // 穴に向かう矢印（左右から）
-  ctx.strokeStyle = 'rgba(40,60,130,0.4)';
+  // 手前へ向かう矢印
+  ctx.strokeStyle = 'rgba(40,60,130,0.35)';
   ctx.lineWidth = w * 0.012;
   ctx.lineJoin = 'round';
-  for (let i = 1; i <= 5; i++) {
-    for (const s of [-1, 1]) {
-      const x = hx + s * w * (0.06 + i * 0.075);
+  for (let col = -2; col <= 2; col++) {
+    for (let i = 0; i < 2; i++) {
+      const x = w / 2 + col * w * 0.19;
+      const y = h * (0.78 + i * 0.06);
       ctx.beginPath();
-      ctx.moveTo(x + s * w * 0.018, hy - h * 0.035);
-      ctx.lineTo(x - s * w * 0.012, hy);
-      ctx.lineTo(x + s * w * 0.018, hy + h * 0.035);
+      ctx.moveTo(x - w * 0.04, y - h * 0.018);
+      ctx.lineTo(x, y + h * 0.018);
+      ctx.lineTo(x + w * 0.04, y - h * 0.018);
       ctx.stroke();
     }
   }
-  // 穴の奥から手前への矢印
-  for (let i = 1; i <= 4; i++) {
-    const y = hy - h * (0.07 + i * 0.075);
-    ctx.beginPath();
-    ctx.moveTo(hx - w * 0.04, y - h * 0.02);
-    ctx.lineTo(hx, y + h * 0.015);
-    ctx.lineTo(hx + w * 0.04, y - h * 0.02);
-    ctx.stroke();
-  }
-  // 穴のまわりの輪
-  ctx.strokeStyle = 'rgba(255,190,60,0.55)';
-  ctx.lineWidth = w * 0.008;
-  ctx.beginPath();
-  ctx.arc(hx, hy, w * 0.11, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([w * 0.012, w * 0.012]);
-  ctx.beginPath();
-  ctx.arc(hx, hy, w * 0.135, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([]);
   ctx.fillStyle = 'rgba(30,45,100,0.4)';
   ctx.font = `900 ${h * 0.05}px Orbitron, "Arial Black", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('STARDUST  PUSHER', w / 2, h * 0.52);
+  ctx.fillText('STARDUST  PUSHER', w / 2, h * 0.6);
   return tex(c);
+}
+
+/** プッシャーの正面：深い藍色に、まん中の穴から広がる光の筋と星 */
+export function pusherFaceTexture(w = 1024, h = 196) {
+  const [c, ctx] = canvas(w, h);
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, '#2b2f86');
+  g.addColorStop(0.5, '#161a52');
+  g.addColorStop(1, '#0b0d30');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  for (let i = 0; i < 40; i++) {
+    ctx.rotate(Math.PI / 20);
+    ctx.fillStyle = i % 2 ? 'rgba(150,110,255,0.10)' : 'rgba(90,200,255,0.07)';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-w * 0.03, -w);
+    ctx.lineTo(w * 0.03, -w);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+  const halo = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w * 0.26);
+  halo.addColorStop(0, 'rgba(150,90,255,0.55)');
+  halo.addColorStop(1, 'rgba(150,90,255,0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 70; i++) {
+    ctx.fillStyle = `rgba(255,255,255,${0.2 + Math.random() * 0.5})`;
+    ctx.beginPath();
+    ctx.arc(Math.random() * w, Math.random() * h, 0.6 + Math.random() * 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return tex(c);
+}
+
+/** 穴の中：奥へ流れていく光の輪（縦にくり返す） */
+export function tunnelTexture(w = 64, h = 256) {
+  const [c, ctx] = canvas(w, h);
+  ctx.fillStyle = '#05020f';
+  ctx.fillRect(0, 0, w, h);
+  for (const [y, s] of [
+    [0.12, 0.9],
+    [0.45, 0.6],
+    [0.78, 1],
+  ]) {
+    const g = ctx.createLinearGradient(0, h * (y - 0.1), 0, h * (y + 0.1));
+    g.addColorStop(0, 'rgba(150,120,255,0)');
+    g.addColorStop(0.5, `rgba(205,185,255,${0.8 * s})`);
+    g.addColorStop(1, 'rgba(150,120,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, h * (y - 0.1), w, h * 0.2);
+  }
+  const t = tex(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
+/** 穴へ向かう床の光の道（上が穴の側。縦にくり返す山形の矢印） */
+export function laneTexture(w = 128, h = 256) {
+  const [c, ctx] = canvas(w, h);
+  ctx.lineWidth = w * 0.11;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#ffffff';
+  for (let i = 0; i < 2; i++) {
+    const y = h * (0.25 + i * 0.5);
+    ctx.globalAlpha = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.2, y + h * 0.07);
+    ctx.lineTo(w * 0.5, y - h * 0.07);
+    ctx.lineTo(w * 0.8, y + h * 0.07);
+    ctx.stroke();
+  }
+  const t = tex(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
+/** レールの底の光：先へ流れる点線（縦にくり返す） */
+export function railTexture(w = 32, h = 128) {
+  const [c, ctx] = canvas(w, h);
+  ctx.fillStyle = 'rgb(70,70,70)';
+  ctx.fillRect(0, 0, w, h);
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.45, 'rgba(255,255,255,0.15)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  const t = tex(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
 }
 
 /** 奥の壁の飾り（今はビンゴの盤を使う。予備） */
@@ -358,35 +429,38 @@ export function backPanelTexture(w = 1024, h = 512) {
   return tex(c);
 }
 
-/** 上の看板（ロゴ） */
-export function logoTexture(w = 2048, h = 512) {
+/** 看板の文字の、横とたての比 */
+export const LOGO_ASPECT = 6.4;
+
+/** 看板の文字 */
+export function logoTexture(w = 2048) {
+  const h = Math.round(w / LOGO_ASPECT);
   const [c, ctx] = canvas(w, h);
   ctx.clearRect(0, 0, w, h);
   const title = 'STARDUST PUSHER';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const fs = h * 0.36;
-  ctx.font = `900 ${fs}px Orbitron, "Arial Black", sans-serif`;
+  let fs = h * 0.56;
+  const font = (s: number) => `900 ${s}px Orbitron, "Arial Black", sans-serif`;
+  ctx.font = font(fs);
+  const tw = ctx.measureText(title).width;
+  if (tw > w * 0.84) fs *= (w * 0.84) / tw;
+  ctx.font = font(fs);
+  const y = h * 0.5;
   // 外側の光
   ctx.shadowColor = 'rgba(255,90,220,0.95)';
-  ctx.shadowBlur = h * 0.09;
-  ctx.lineWidth = h * 0.035;
+  ctx.shadowBlur = h * 0.12;
+  ctx.lineWidth = h * 0.05;
   ctx.strokeStyle = '#ff6ad5';
-  ctx.strokeText(title, w / 2, h * 0.42);
-  ctx.shadowBlur = h * 0.04;
-  const g = ctx.createLinearGradient(0, h * 0.25, 0, h * 0.6);
+  ctx.strokeText(title, w / 2, y);
+  ctx.shadowBlur = h * 0.05;
+  const g = ctx.createLinearGradient(0, y - fs * 0.5, 0, y + fs * 0.5);
   g.addColorStop(0, '#fff8d8');
   g.addColorStop(0.45, '#ffd36b');
   g.addColorStop(1, '#ff9a2e');
   ctx.fillStyle = g;
   ctx.shadowColor = 'rgba(255,200,80,0.9)';
-  ctx.fillText(title, w / 2, h * 0.42);
-  ctx.shadowBlur = 0;
-  ctx.font = `800 ${h * 0.15}px "Hiragino Maru Gothic ProN","Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif`;
-  ctx.fillStyle = '#bff4ff';
-  ctx.shadowColor = 'rgba(80,220,255,0.9)';
-  ctx.shadowBlur = h * 0.04;
-  ctx.fillText('★ ほしくずプッシャー ★', w / 2, h * 0.8);
+  ctx.fillText(title, w / 2, y);
   return tex(c);
 }
 
@@ -431,7 +505,13 @@ export function labelTexture(text: string, color: string, glow: string, w = 512,
   const [c, ctx] = canvas(w, h);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `900 ${h * 0.62}px Orbitron, "Arial Black", sans-serif`;
+  let size = h * 0.62;
+  ctx.font = `900 ${size}px Orbitron, "Arial Black", sans-serif`;
+  const tw = ctx.measureText(text).width;
+  if (tw > w * 0.9) {
+    size *= (w * 0.9) / tw;
+    ctx.font = `900 ${size}px Orbitron, "Arial Black", sans-serif`;
+  }
   ctx.shadowColor = glow;
   ctx.shadowBlur = h * 0.18;
   ctx.fillStyle = color;

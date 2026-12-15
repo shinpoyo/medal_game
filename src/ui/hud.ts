@@ -372,7 +372,9 @@ export class Hud {
     const el = document.createElement('div');
     el.className = cls ? `pop ${cls}` : 'pop';
     el.textContent = text;
-    el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    // transform で置くと、アニメーションの拡大で位置までずれるので、left・top で置く
+    el.style.left = `${x.toFixed(1)}px`;
+    el.style.top = `${y.toFixed(1)}px`;
     this.popCount++;
     el.addEventListener('animationend', () => {
       el.remove();
@@ -382,7 +384,7 @@ export class Hud {
   }
 
   toast(html: string, cls = '', dur = 3.2) {
-    while (this.toastsEl.childElementCount >= 3) this.toastsEl.firstElementChild?.remove();
+    while (this.toastsEl.childElementCount >= 2) this.toastsEl.firstElementChild?.remove();
     const el = document.createElement('div');
     el.className = cls ? `toast ${cls}` : 'toast';
     el.innerHTML = html;
@@ -391,6 +393,11 @@ export class Hud {
       el.classList.add('out');
       window.setTimeout(() => el.remove(), 320);
     }, dur * 1000);
+  }
+
+  /** 説明（tip）が出ているか */
+  get tipVisible(): boolean {
+    return this.toastsEl.querySelector('.toast.tip:not(.out)') !== null;
   }
 
   /** 出ている説明（cls の付いたもの）をすぐ消す。リーチの前など、液晶を見せたいとき */

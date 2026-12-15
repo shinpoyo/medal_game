@@ -1,11 +1,12 @@
 // 物理とゲーム進行をまとめて早回しし、払い戻し率（RTP）などを測る。
-//   node scripts/simulate.ts [分] [random|center|side|sweep] [seed]
-//   random：でたらめに左右 / center：まん中をねらう / side：左右の端ばかり / sweep：ゆっくり左右に動かす
+//   node scripts/simulate.ts [分] [random|center|timed|side|sweep] [seed]
+//   random：でたらめに左右 / center：まん中をねらって押しっぱなし / timed：まん中で、プッシャーが引ききるころだけ撃つ
+//   side：左右の端ばかり / sweep：ゆっくり左右に動かす
 import { MedalSim } from '../src/physics/sim.ts';
 import { GameCore } from '../src/core/game.ts';
 import { defaultSave } from '../src/core/save.ts';
 import { makeRng } from '../src/core/rng.ts';
-import { LAUNCHER } from '../src/core/config.ts';
+import { ARM } from '../src/core/config.ts';
 import type { SimCommand } from '../src/physics/protocol.ts';
 
 import * as balance from '../src/core/balance.ts';
@@ -29,7 +30,7 @@ sim.prewarm(220);
 const cmds: SimCommand[] = [];
 const save = defaultSave();
 save.credits = 100000; // 測定のため実質無限
-const core = new GameCore(save, makeRng(seed), (c) => cmds.push(c), LAUNCHER.range);
+const core = new GameCore(save, makeRng(seed), (c) => cmds.push(c), ARM.range);
 core.balls = sim.ballCount;
 core.trigger = true;
 
@@ -53,9 +54,13 @@ for (let s = 0; s < steps; s++) {
   // ねらい
   if (s % 15 === 0) {
     if (strategy === 'random') core.aim = Math.random() * 2 - 1;
-    else if (strategy === 'center') core.aim = (Math.random() - 0.5) * 0.2;
+    else if (strategy === 'center' || strategy === 'timed') core.aim = (Math.random() - 0.5) * 0.2;
     else if (strategy === 'side') core.aim = (Math.random() < 0.5 ? -1 : 1) * (0.6 + Math.random() * 0.4);
     else core.aim = Math.sin(s * dt * 0.7);
+  }
+  if (strategy === 'timed') {
+    const turn = (sim.pusherPhase / (Math.PI * 2)) % 1;
+    core.trigger = turn > 0.6 && turn < 0.9;
   }
   core.update(dt);
   for (const c of cmds) sim.apply(c);
@@ -93,7 +98,7 @@ const wall = (performance.now() - t0) / 1000;
 const L = core.stats.launched;
 const net = core.credits - startCredits;
 console.log(`\n=== ${strategy} ${minutes}min (wall ${wall.toFixed(0)}s, seed ${seed})`);
-console.log(`launched ${L}, net ${net}, RTP ${(((net + L) / L) * 100).toFixed(1)}%`);
+console.log(`launched ${L}, net ${net} (${(net / minutes).toFixed(1)}/min), RTP ${(((net + L) / L) * 100).toFixed(1)}%, without jackpots ${(((net + L - jackpotTotal) / L) * 100).toFixed(1)}%`);
 console.log(`coin wins ${wins} (${((wins / L) * 100).toFixed(1)}%), lost ${lost} (${((lost / L) * 100).toFixed(1)}%)`);
 console.log(
   `hole ${holes} (${((holes / L) * 100).toFixed(1)}%, ${(holes / minutes).toFixed(1)}/min, overflow ${holeOverflow}), spins ${core.stats.spins}`,
