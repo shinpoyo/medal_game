@@ -135,6 +135,8 @@ export class AudioEngine {
   private timer: ReturnType<typeof setInterval> | null = null;
   private pattern: Pattern | null = null;
   private wantMode: MusicMode = 'off';
+  /** 転がる音（鳴らしっぱなしで、大きさだけ変える） */
+  private roll: { gain: GainNode; pan: StereoPannerNode | null; hi: BiquadFilterNode } | null = null;
 
   get ready() {
     return !!this.ctx && this.ctx.state === 'running';
@@ -191,6 +193,7 @@ export class AudioEngine {
     this.timer = null;
     void this.ctx?.close();
     this.ctx = null;
+    this.roll = null;
   }
 
   suspend() {
@@ -299,12 +302,57 @@ export class AudioEngine {
     this.noiseBurst(t, 0.018, v * 0.6, dest, 'highpass', 6500);
   }
 
-  launch() {
+  /** レールにメダルを置く「チャッ」 */
+  launch(pan: number) {
     if (!this.ready) return;
     const t = this.ctx!.currentTime;
-    const f = this.noiseBurst(t, 0.09, 0.12, this.sfxBus, 'bandpass', 2400, 3);
-    f.frequency.exponentialRampToValueAtTime(700, t + 0.09);
-    this.osc('triangle', 520, t, 0.05, 0.07, this.sfxBus);
+    const dest = this.panned(pan);
+    this.noiseBurst(t, 0.03, 0.07, dest, 'highpass', 5200);
+    this.osc('triangle', 1250 + Math.random() * 160, t, 0.05, 0.05, dest, 0.001);
+    this.osc('sine', 3300 + Math.random() * 300, t + 0.012, 0.09, 0.025, dest, 0.001);
+  }
+
+  /** 転がっているメダルの「ころころ」。n は転がっている枚数（毎フレーム呼ぶ） */
+  setRolling(n: number, pan: number) {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    if (!this.roll) {
+      if (n === 0) return;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      const lo = ctx.createBiquadFilter();
+      lo.type = 'bandpass';
+      lo.frequency.value = 1150;
+      lo.Q.value = 1.6;
+      const hi = ctx.createBiquadFilter();
+      hi.type = 'bandpass';
+      hi.frequency.value = 3900;
+      hi.Q.value = 5;
+      // メダルのふちのぎざぎざで、音の大きさが細かくゆれる
+      const trem = ctx.createGain();
+      trem.gain.value = 0.6;
+      const lfo = ctx.createOscillator();
+      lfo.type = 'triangle';
+      lfo.frequency.value = 17;
+      const depth = ctx.createGain();
+      depth.gain.value = 0.4;
+      lfo.connect(depth).connect(trem.gain);
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      src.connect(lo).connect(trem);
+      src.connect(hi).connect(trem);
+      if (p) trem.connect(gain).connect(p).connect(this.sfxBus);
+      else trem.connect(gain).connect(this.sfxBus);
+      src.start();
+      lfo.start();
+      this.roll = { gain, pan: p, hi };
+    }
+    const v = n <= 0 ? 0 : 0.05 + 0.018 * Math.min(4, n);
+    this.roll.gain.gain.setTargetAtTime(v, t, n > 0 ? 0.04 : 0.09);
+    this.roll.pan?.pan.setTargetAtTime(Math.max(-0.8, Math.min(0.8, pan)), t, 0.08);
   }
 
   coinWin(silver: boolean, pan: number) {
@@ -341,31 +389,106 @@ export class AudioEngine {
     o.stop(t + 0.3);
   }
 
-  /** STAR HOLE に入った。rank は保留の色の強さ（0 白 〜 5 虹） */
-  holeIn(accepted: boolean, rank: number) {
+  /**
+   * STAR HOLE に入った：「ポンッ」と入って、星が液晶へのぼっていく「きらきらきら」。
+   * rank は保留の色の強さ（0 白 〜 5 虹）、combo はつづけて入った数（1つごとに音が高くなる）
+   */
+  holeIn(accepted: boolean, rank: number, combo: number) {
     if (!this.ready) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    // 穴に吸い込まれる「ひゅるっ」
+    // 入った瞬間：低い「ポンッ」と、鐘
     const o = ctx.createOscillator();
     o.type = 'sine';
-    o.frequency.setValueAtTime(1400, t);
-    o.frequency.exponentialRampToValueAtTime(320, t + 0.16);
+    o.frequency.setValueAtTime(170, t);
+    o.frequency.exponentialRampToValueAtTime(620, t + 0.07);
     const g = ctx.createGain();
-    this.env(g, t, 0.1, 0.004, 0.18);
+    this.env(g, t, 0.34, 0.002, 0.13);
     o.connect(g).connect(this.sfxBus);
     o.start(t);
-    o.stop(t + 0.25);
-    if (!accepted) {
-      [79, 74].forEach((n, i) => this.osc('triangle', midi(n), t + 0.12 + i * 0.06, 0.14, 0.08, this.sfxBus));
-      return;
+    o.stop(t + 0.2);
+    const up = Math.min(8, (combo - 1) * 2);
+    for (const [n, v] of [
+      [84, 0.12],
+      [91, 0.08],
+      [96, 0.06],
+    ]) {
+      this.osc('sine', midi(n + up), t + 0.03, 0.5, v, this.sfxBus, 0.002);
     }
-    const notes = [79, 83, 86, 91, 95, 98].slice(0, 4 + Math.min(2, rank));
-    notes.forEach((n, i) => {
-      this.osc('triangle', midi(n), t + 0.1 + i * 0.05, 0.2, 0.11, this.sfxBus);
-      this.osc('sine', midi(n + 12), t + 0.1 + i * 0.05, 0.14, 0.05, this.sfxBus);
+    // 星がのぼっていく
+    const f = this.noiseBurst(t + 0.08, 0.5, 0.05, this.sfxBus, 'bandpass', 900, 2.5);
+    f.frequency.exponentialRampToValueAtTime(7000, t + 0.56);
+    const scale = accepted ? [79, 81, 84, 86, 88, 91, 93, 96] : [79, 81, 84, 81, 79];
+    const step = 0.46 / scale.length;
+    scale.forEach((n, i) => {
+      this.osc('triangle', midi(n + up), t + 0.09 + i * step, 0.11, 0.055, this.sfxBus);
+      this.osc('sine', midi(n + up + 12), t + 0.09 + i * step, 0.08, 0.025, this.sfxBus);
     });
-    if (rank >= 3) this.chime(t + 0.4, rank);
+    if (rank >= 3) this.chime(t + 0.5, rank);
+  }
+
+  /** 星が着いて、保留がともる「ピン！」。k 番目ほど高い */
+  holdLand(k: number, rank: number) {
+    if (!this.ready) return;
+    const t = this.ctx!.currentTime;
+    const n = [84, 88, 91, 96][Math.max(0, Math.min(3, k))];
+    this.osc('sine', midi(n), t, 0.55, 0.16, this.sfxBus, 0.002);
+    this.osc('sine', midi(n) * 2.76, t, 0.2, 0.04, this.sfxBus, 0.001);
+    this.osc('triangle', midi(n + 12), t, 0.3, 0.06, this.sfxBus, 0.002);
+    if (rank >= 2) this.osc('sine', midi(n + 7), t + 0.07, 0.5, 0.08, this.sfxBus);
+  }
+
+  /** もう少しで入るところだった：「コトン、ころっ」 */
+  near() {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    for (const [at, f, v] of [
+      [0, 880, 0.12],
+      [0.09, 640, 0.09],
+    ]) {
+      const o = this.osc('triangle', f, t + at, 0.06, v, this.sfxBus, 0.001);
+      o.frequency.exponentialRampToValueAtTime(f * 0.72, t + at + 0.06);
+      this.noiseBurst(t + at, 0.015, v * 0.5, this.sfxBus, 'bandpass', 2600, 2);
+    }
+    const o = this.osc('sine', 720, t + 0.17, 0.2, 0.05, this.sfxBus, 0.01);
+    o.frequency.exponentialRampToValueAtTime(430, t + 0.36);
+  }
+
+  /** 上段から下段へ落ちた「チリン」。n は続けて落ちた枚数で、ふえるほど高くなる */
+  deckFall(n: number, pan: number) {
+    if (!this.ready) return;
+    const t = this.ctx!.currentTime;
+    // ドレミソラを、1枚ごとに1つずつ上がる（3オクターブ目で止まる）
+    const k = Math.max(0, Math.min(14, n - 3));
+    const f = midi(72 + 12 * Math.floor(k / 5) + [0, 2, 4, 7, 9][k % 5]);
+    const dest = this.panned(pan * 0.7);
+    this.osc('sine', f, t, 0.18, 0.035 + k * 0.002, dest, 0.002);
+    this.osc('triangle', f * 2, t, 0.07, 0.012, dest, 0.001);
+  }
+
+  /** 星なだれの始まり：「ゴゴッ」と、かけ下りてからのぼる「シャララララ」 */
+  avalanche() {
+    if (!this.ready) return;
+    const t = this.ctx!.currentTime;
+    const f = this.noiseBurst(t, 0.7, 0.2, this.sfxBus, 'lowpass', 420);
+    f.frequency.exponentialRampToValueAtTime(120, t + 0.7);
+    [96, 93, 91, 88, 86, 84, 88, 91, 93, 96, 100, 103].forEach((n, i) => {
+      this.osc('triangle', midi(n), t + i * 0.035, 0.16, 0.06, this.sfxBus);
+      this.osc('sine', midi(n + 12), t + i * 0.035, 0.1, 0.02, this.sfxBus);
+    });
+  }
+
+  /** 星なだれのボーナス：星が n 個、つぎつぎに降ってくる */
+  starRain(n: number, delay: number, interval: number) {
+    if (!this.ready) return;
+    const t = this.ctx!.currentTime + delay;
+    for (let i = 0; i < Math.min(12, n); i++) {
+      const tt = t + i * interval;
+      const f = this.noiseBurst(tt, 0.2, 0.035, this.panned(Math.random() * 1.6 - 0.8), 'bandpass', 5200, 6);
+      f.frequency.exponentialRampToValueAtTime(1800, tt + 0.2);
+      this.osc('sine', midi(PENTA[(i * 3) % PENTA.length] + 12), tt + 0.12, 0.3, 0.045, this.sfxBus);
+    }
   }
 
   /** 先読みの色がよいときの、きらっとした音 */

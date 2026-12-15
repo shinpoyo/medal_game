@@ -99,19 +99,33 @@ export class Particles {
     }
   }
 
-  /** STAR HOLE に入ったとき：穴のふちから光の輪が広がり、柱が立つ */
+  /** 転がっているメダルの尾：通ったあとに、細かい光を残す */
+  rollTrail(x: number, y: number, z: number, color: THREE.Color) {
+    if (this.budget < 0.6 && Math.random() < 0.5) return;
+    this.spawn(x, y, z, 0, 0, 0, color, 2.1, 0.24, 0);
+    if (Math.random() < 0.5) {
+      this.spawn(x, y - 0.9, z, (Math.random() - 0.5) * 5, 2 + Math.random() * 4, (Math.random() - 0.5) * 5, color, 0.7, 0.35, -20);
+    }
+  }
+
+  /** STAR HOLE に入ったとき：正面の穴から、光が輪になって手前へはじける */
   holeBurst(x: number, y: number, z: number, color: THREE.Color, strong: boolean) {
-    const n = Math.round((strong ? 34 : 20) * this.budget);
+    // 輪：穴のふちから、正面の面にそって広がる
+    const n = Math.round((strong ? 36 : 22) * this.budget);
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2;
-      const sp = (strong ? 11 : 8) + Math.random() * 4;
-      this.spawn(x + Math.cos(a) * 1.2, y, z + Math.sin(a) * 1.2, Math.cos(a) * sp, 1.5 + Math.random() * 3, Math.sin(a) * sp, color, 1.3, 0.55, -6);
+      const sp = (strong ? 19 : 15) + Math.random() * 4;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      this.spawn(x + c * 1.9, y + s * 1.9, z, c * sp, s * sp + 2, 3 + Math.random() * 4, color, 1.1, 0.5, -4);
     }
-    const m = Math.round((strong ? 24 : 12) * this.budget);
+    // 手前へ吹き出す光
+    const m = Math.round((strong ? 26 : 12) * this.budget);
     for (let i = 0; i < m; i++) {
       const a = Math.random() * Math.PI * 2;
-      const r = Math.random() * 1.1;
-      this.spawn(x + Math.cos(a) * r, y - 0.5, z + Math.sin(a) * r, 0, 14 + Math.random() * (strong ? 22 : 12), 0, color, 1.0 + Math.random() * 0.8, 0.5 + Math.random() * 0.5, -10);
+      const r = Math.random() * 1.2;
+      const sp = 5 + Math.random() * (strong ? 16 : 10);
+      this.spawn(x + Math.cos(a) * r, y + Math.sin(a) * r, z - 0.3, Math.cos(a) * 5, 8 + Math.random() * 8, sp, color, 1.0 + Math.random() * 0.9, 0.5 + Math.random() * 0.5, -26);
     }
   }
 

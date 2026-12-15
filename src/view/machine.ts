@@ -1,20 +1,25 @@
-// メダルゲームの筐体（台）を組み立てる。動く部分（プッシャー・スターホール・発射機・ガード・LED・役物）の更新もここ。
+// メダルゲームの筐体（台）を組み立てる。動く部分（プッシャー・スターホール・レール・ガード・LED・役物）の更新もここ。
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { BACKWALL_BOTTOM, BALL_POCKET, FIELD, HOLE, LAUNCHER, PUSHER, PUSHER_TOP } from '../core/config.ts';
-import { rimHeight } from '../physics/sim.ts';
-import { BingoBoard } from './bingoBoard.ts';
+import { SHOT } from '../core/arm.ts';
+import { BACKWALL_BOTTOM, BALL_POCKET, FIELD, HOLE, PUSHER } from '../core/config.ts';
+import { BINGO_PANEL_TOP, BingoBoard } from './bingoBoard.ts';
 import { Gimmick } from './gimmick.ts';
 import { BallPortal } from './portal.ts';
-import { fieldTexture, glowTexture, labelTexture, logoTexture, pusherTopTexture, swirlTexture } from './textures.ts';
+import { Rails } from './rails.ts';
+import { StarHole } from './starHole.ts';
+import { LOGO_ASPECT, fieldTexture, glowTexture, labelTexture, logoTexture, pusherFaceTexture, pusherTopTexture } from './textures.ts';
 
 export const LCD_POSE = {
   w: 22,
   h: 11,
   tilt: -0.42,
-  bottomY: 15.2,
+  bottomY: 13.6,
   bottomZ: -16.3,
 };
+
+/** 液晶の上の端から、看板の中心までの高さ */
+export const SIGN_UP = 3.0;
 
 export function lcdCenter(): THREE.Vector3 {
   const { h, tilt, bottomY, bottomZ } = LCD_POSE;
@@ -26,41 +31,15 @@ export function lcdTop(): THREE.Vector3 {
   return new THREE.Vector3(0, bottomY + h * Math.cos(tilt), bottomZ + h * Math.sin(tilt));
 }
 
-export type LightMode = 'idle' | 'fever' | 'reach' | 'nova' | 'jackpot' | 'title' | 'premium' | 'meteor';
-
-/** スターホールのふちの形（見た目）。物理の八角形と同じ高さの決め方で、丸くつなぐ */
-function rimGeometry(segments = 72): THREE.BufferGeometry {
-  const a = HOLE.a;
-  const t = HOLE.rimT;
-  const pos: number[] = [];
-  const idx: number[] = [];
-  const prof = (h: number): [number, number][] => [
-    [a, -0.3],
-    [a, h - 0.1],
-    [a + 0.08, h],
-    [a + t - 0.08, h],
-    [a + t, h - 0.1],
-    [a + t, 0],
-  ];
-  const P = 6;
-  for (let i = 0; i <= segments; i++) {
-    const th = (i / segments) * Math.PI * 2;
-    const h = rimHeight(th);
-    for (const [r, y] of prof(h)) pos.push(Math.cos(th) * r, y, Math.sin(th) * r);
-  }
-  for (let i = 0; i < segments; i++) {
-    for (let j = 0; j < P - 1; j++) {
-      const a0 = i * P + j;
-      const a1 = (i + 1) * P + j;
-      idx.push(a0, a0 + 1, a1, a1, a0 + 1, a1 + 1);
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
+/** 液晶の画面の中の場所（左上が 0,0、右下が 1,1）を、台の中の位置に直す */
+export function lcdPoint(u: number, v: number, out = new THREE.Vector3()): THREE.Vector3 {
+  const { w, h, tilt } = LCD_POSE;
+  const c = lcdCenter();
+  const y = (0.5 - v) * h;
+  return out.set((u - 0.5) * w, c.y + y * Math.cos(tilt) + 0.3 * Math.sin(-tilt), c.z + y * Math.sin(tilt) + 0.3 * Math.cos(tilt));
 }
+
+export type LightMode = 'idle' | 'fever' | 'reach' | 'nova' | 'jackpot' | 'title' | 'premium' | 'meteor';
 
 interface Led {
   strip: number;
@@ -68,23 +47,31 @@ interface Led {
 }
 
 const CHANCE_GOLD = new THREE.Color(3, 2.1, 0.4);
+/** 上段のふちの光：ふだん・いま撃つと上段に乗るとき・メダルが落ちたとき */
+const EDGE_IDLE = new THREE.Color(0.3, 1.7, 2.4);
+const EDGE_DECK = new THREE.Color(2.6, 1.3, 0.02);
+const EDGE_FALL = new THREE.Color(3.2, 3.0, 2.4);
+
+/** 1往復の中の t が、範囲の中にあれば 1。はしではなめらかに変わる */
+function windowGlow(t: number, [from, to]: readonly [number, number]): number {
+  const len = (to - from + 1) % 1;
+  const u = THREE.MathUtils.euclideanModulo(t - from, 1);
+  return THREE.MathUtils.smoothstep(u, 0, 0.04) * (1 - THREE.MathUtils.smoothstep(u, len - 0.04, len));
+}
 
 export class Machine {
   readonly root = new THREE.Group();
   readonly pusher = new THREE.Group();
-  readonly launcher = new THREE.Group();
+  readonly rails = new Rails();
+  readonly hole = new StarHole();
   readonly bingo = new BingoBoard();
   readonly gimmick: Gimmick;
   readonly portal = new BallPortal();
-  private holeLeds!: THREE.InstancedMesh;
-  private holeGlowMat!: THREE.MeshBasicMaterial;
-  private holeSwirl!: THREE.Mesh;
-  private holeSwirlMat!: THREE.MeshBasicMaterial;
-  private holeLabelMat!: THREE.MeshBasicMaterial;
-  private aimLine!: THREE.Mesh;
-  private aimMat!: THREE.MeshBasicMaterial;
   private guards: THREE.Mesh[] = [];
   private pusherLed!: THREE.MeshBasicMaterial;
+  /** 上段のふち（正面の上の線） */
+  private edgeLed!: THREE.MeshBasicMaterial;
+  private edgeBar!: THREE.Mesh;
   private fieldMat!: THREE.MeshStandardMaterial;
   private winGlowMat!: THREE.MeshBasicMaterial;
   private pocketMat!: THREE.MeshBasicMaterial;
@@ -93,15 +80,22 @@ export class Machine {
   private leds!: THREE.InstancedMesh;
   private ledInfo: Led[] = [];
   private ledColor = new THREE.Color();
-  private aimX = 0;
   private time = 0;
   private pulses: { color: THREE.Color; t: number; dur: number; kind: 'flash' | 'sweep' }[] = [];
   private winGlow = 0;
-  private holeGlow = 0;
-  private holeColor = new THREE.Color(2.4, 1.8, 0.6);
   private pocketGlow = 0;
   /** ボールが手前の縁に近いとき 0〜1 */
   ballChance = 0;
+  /** いま撃つと穴に入りやすいか（0〜1）。矢印の光で知らせる */
+  private holeChance = 0;
+  /** いま撃つと上段に乗るか（0〜1）。上段のふちの光と、ねらいの輪で知らせる */
+  private deckChance = 0;
+  /** 上段からメダルが落ちた直後の光と、星なだれの残り時間 */
+  private edgeGlow = 0;
+  private slideT = 0;
+  private lastFront = 0;
+  /** プッシャーが奥へ引いているところか */
+  private goingBack = false;
   private slotGlow = [0, 0];
   lightMode: LightMode = 'idle';
   readonly lcdMesh: THREE.Mesh;
@@ -261,9 +255,12 @@ export class Machine {
       base.position.set(s * (W + 1.8), -5.2, -7.2);
       base.receiveShadow = true;
       root.add(base);
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.25, 38), M.gold);
-      trim.position.set(s * (W + 1.8), -0.6, -7.2);
-      root.add(trim);
+      // 金の線は細く（上を向いた広い面を金色にすると、映り込みで大きく光ってしまう）
+      for (const dx of [0.28, 3.3]) {
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.22, 38), M.gold);
+        trim.position.set(s * (W + dx), -0.62, -7.2);
+        root.add(trim);
+      }
       // 奥の側面（高い壁）
       const tall = new THREE.Mesh(new RoundedBoxGeometry(2.4, 31, 13, 3, 0.4), M.cabinet);
       tall.position.set(s * (W + 1.25), 14.5, -18.6);
@@ -282,7 +279,7 @@ export class Machine {
 
     // ---------------- 奥の壁 ----------------
     // 奥の壁はスタービンゴの盤
-    const panelH = 14.6 - BACKWALL_BOTTOM;
+    const panelH = BINGO_PANEL_TOP - BACKWALL_BOTTOM;
     const backPanel = new THREE.Mesh(new THREE.PlaneGeometry(W * 2, panelH), this.bingo.material);
     backPanel.position.set(0, BACKWALL_BOTTOM + panelH / 2, FIELD.backZ - 0.01);
     root.add(backPanel);
@@ -317,7 +314,7 @@ export class Machine {
     root.add(lcdBox);
     // 液晶と下の壁の間
     const sill = new THREE.Mesh(new THREE.BoxGeometry(W * 2, 1.4, 1.6), M.cabinet);
-    sill.position.set(0, 14.9, -16.7);
+    sill.position.set(0, LCD_POSE.bottomY - 0.3, -16.7);
     root.add(sill);
 
     // 看板
@@ -325,127 +322,67 @@ export class Machine {
     const logo = logoTexture();
     this.logoMat = new THREE.MeshBasicMaterial({ map: logo, transparent: true, depthWrite: false });
     this.logoMat.color.setScalar(1.25);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(22, 5.5), this.logoMat);
-    sign.position.set(0, top.y + 4.4, top.z - 1.6);
+    // 看板は細長くして、そのぶん台を大きく見せる
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(20.5, 20.5 / LOGO_ASPECT), this.logoMat);
+    sign.position.set(0, top.y + SIGN_UP, top.z - 1.6);
     sign.rotation.x = -0.25;
-    const signBack = new THREE.Mesh(new RoundedBoxGeometry(23.4, 6.3, 1.2, 4, 0.5), M.cabinetDark);
+    const signBack = new THREE.Mesh(new RoundedBoxGeometry(23.4, 3.9, 1.2, 4, 0.5), M.cabinetDark);
     signBack.position.copy(sign.position).add(new THREE.Vector3(0, 0, -0.75));
     signBack.rotation.x = -0.25;
     const signRim = new THREE.Mesh(new THREE.TorusGeometry(1, 0.12, 8, 64), M.gold);
-    signRim.scale.set(11.9, 3.3, 1);
+    signRim.scale.set(11.9, 1.95, 1);
     signRim.position.copy(sign.position).add(new THREE.Vector3(0, 0, -0.1));
     signRim.rotation.x = -0.25;
     root.add(signBack, signRim, sign);
 
-    // ---------------- プッシャー（スターホールつき） ----------------
+    // ---------------- プッシャー（正面のまん中にスターホール） ----------------
     const D = PUSHER.depth / 2;
     const ph = PUSHER.h / 2;
-    const holeZ = D - HOLE.inset;
-    const pTop = new THREE.MeshStandardMaterial({
-      map: pusherTopTexture(1024, 1024, HOLE.inset / PUSHER.depth),
-      metalness: 0.95,
-      roughness: 0.22,
+    const holeY = HOLE.cy - PUSHER.gapBelow - ph;
+    const pTop = new THREE.MeshStandardMaterial({ map: pusherTopTexture(1024, 1024), metalness: 0.95, roughness: 0.22 });
+    const faceMap = pusherFaceTexture();
+    const pFront = new THREE.MeshStandardMaterial({
+      map: faceMap,
+      emissiveMap: faceMap,
+      emissive: new THREE.Color(1, 1, 1),
+      emissiveIntensity: 0.35,
+      metalness: 0.5,
+      roughness: 0.35,
     });
-    const pFront = new THREE.MeshStandardMaterial({ color: 0x1b2256, metalness: 0.6, roughness: 0.35 });
     const pSide = new THREE.MeshStandardMaterial({ color: 0x2a3050, metalness: 0.8, roughness: 0.3 });
     const hidden = new THREE.MeshBasicMaterial({ visible: false });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2, PUSHER.h, PUSHER.depth), [pSide, pSide, hidden, pSide, pFront, pSide]);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2, PUSHER.h, PUSHER.depth), [pSide, pSide, pTop, pSide, hidden, pSide]);
     body.castShadow = true;
     body.receiveShadow = true;
     this.pusher.add(body);
-    // 上面（穴のあいた板）
-    const topShape = new THREE.Shape();
-    topShape.moveTo(-PUSHER.halfW, -D);
-    topShape.lineTo(PUSHER.halfW, -D);
-    topShape.lineTo(PUSHER.halfW, D);
-    topShape.lineTo(-PUSHER.halfW, D);
-    topShape.closePath();
+    // 正面（丸い穴のあいた板）
+    const face = new THREE.Shape();
+    face.moveTo(-PUSHER.halfW, -ph);
+    face.lineTo(PUSHER.halfW, -ph);
+    face.lineTo(PUSHER.halfW, ph);
+    face.lineTo(-PUSHER.halfW, ph);
+    face.closePath();
     const holePath = new THREE.Path();
-    holePath.absarc(0, -holeZ, HOLE.a, 0, Math.PI * 2, true);
-    topShape.holes.push(holePath);
-    const topGeo = new THREE.ShapeGeometry(topShape, 48);
-    const tp = topGeo.attributes.position;
-    const tuv = topGeo.attributes.uv;
-    for (let i = 0; i < tp.count; i++) {
-      tuv.setXY(i, (tp.getX(i) + PUSHER.halfW) / (2 * PUSHER.halfW), (tp.getY(i) + D) / (2 * D));
+    holePath.absarc(0, holeY, HOLE.r, 0, Math.PI * 2, true);
+    face.holes.push(holePath);
+    const faceGeo = new THREE.ShapeGeometry(face, 48);
+    const fp = faceGeo.attributes.position;
+    const fuv = faceGeo.attributes.uv;
+    for (let i = 0; i < fp.count; i++) {
+      fuv.setXY(i, (fp.getX(i) + PUSHER.halfW) / (2 * PUSHER.halfW), (fp.getY(i) + ph) / (2 * ph));
     }
-    const topPlate = new THREE.Mesh(topGeo, pTop);
-    topPlate.rotation.x = -Math.PI / 2;
-    topPlate.position.y = ph + 0.002;
-    topPlate.receiveShadow = true;
-    this.pusher.add(topPlate);
-    // 穴の中（暗い筒と、底のうずまき）
-    const shaftH = PUSHER.h - 0.25;
-    const shaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(HOLE.a, HOLE.a, shaftH, 40, 1, true),
-      new THREE.MeshStandardMaterial({ color: 0x0c0f2c, metalness: 0.5, roughness: 0.6, side: THREE.BackSide, emissive: 0x1a0c40, emissiveIntensity: 0.6 }),
-    );
-    shaft.position.set(0, ph - shaftH / 2, holeZ);
-    this.pusher.add(shaft);
-    this.holeSwirlMat = new THREE.MeshBasicMaterial({
-      map: swirlTexture(256, 5),
-      color: new THREE.Color(1.2, 0.8, 2.4),
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.holeSwirl = new THREE.Mesh(new THREE.CircleGeometry(HOLE.a * 0.98, 40), this.holeSwirlMat);
-    this.holeSwirl.rotation.x = -Math.PI / 2;
-    this.holeSwirl.position.set(0, ph - shaftH + 0.05, holeZ);
-    this.pusher.add(this.holeSwirl);
-    // 盛り上がったふち
-    const rim = new THREE.Mesh(rimGeometry(), M.gold);
-    rim.position.set(0, ph, holeZ);
-    rim.castShadow = true;
-    rim.receiveShadow = true;
-    this.pusher.add(rim);
-    // ふちの上の LED
-    const nLed = 14;
-    this.holeLeds = new THREE.InstancedMesh(new THREE.SphereGeometry(0.11, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), nLed);
-    const lm = new THREE.Matrix4();
-    for (let i = 0; i < nLed; i++) {
-      const th = (i / nLed) * Math.PI * 2;
-      const r = HOLE.a + HOLE.rimT / 2;
-      lm.makeTranslation(Math.cos(th) * r, ph + rimHeight(th) + 0.04, holeZ + Math.sin(th) * r);
-      this.holeLeds.setMatrixAt(i, lm);
-      this.holeLeds.setColorAt(i, new THREE.Color(2, 1.5, 0.5));
-    }
-    this.holeLeds.frustumCulled = false;
-    this.pusher.add(this.holeLeds);
-    // 入ったときに光る輪（上面にのせる）
-    this.holeGlowMat = new THREE.MeshBasicMaterial({
-      map: glowTexture(),
-      color: new THREE.Color(2.4, 1.8, 0.6),
-      transparent: true,
-      opacity: 0.25,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const holeGlow = new THREE.Mesh(new THREE.PlaneGeometry(HOLE.a * 5.2, HOLE.a * 5.2), this.holeGlowMat);
-    holeGlow.rotation.x = -Math.PI / 2;
-    holeGlow.position.set(0, ph + 0.05, holeZ);
-    this.pusher.add(holeGlow);
-    // 前面の文字
-    this.holeLabelMat = new THREE.MeshBasicMaterial({
-      map: labelTexture('★ STAR HOLE ★', '#fff3c4', '#ffae00', 768, 128),
-      transparent: true,
-      depthWrite: false,
-    });
-    const holeLabel = new THREE.Mesh(new THREE.PlaneGeometry(6.6, 1.1), this.holeLabelMat);
-    holeLabel.position.set(0, 0.02, D + 0.04);
-    this.pusher.add(holeLabel);
+    const facePlate = new THREE.Mesh(faceGeo, pFront);
+    facePlate.position.z = D + 0.002;
+    facePlate.receiveShadow = true;
+    this.pusher.add(facePlate);
+    this.pusher.add(this.hole.root);
     this.pusherLed = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.8, 2.4) });
-    for (const s of [-1, 1]) {
-      // 文字をよけて左右に
-      const led = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW - 3.6, 0.22, 0.1), this.pusherLed);
-      led.position.set(s * (3.6 + (PUSHER.halfW - 3.6) / 2 - 0.2), 0.02, D + 0.03);
-      this.pusher.add(led);
-    }
-    const ledTop = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2 - 0.4, 0.14, 0.1), this.pusherLed);
-    ledTop.position.set(0, ph - 0.3, D + 0.03);
-    this.pusher.add(ledTop);
+    this.edgeLed = new THREE.MeshBasicMaterial({ color: EDGE_IDLE.clone() });
+    this.edgeBar = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2 - 0.4, 0.14, 0.1), this.edgeLed);
+    this.edgeBar.position.set(0, ph - 0.2, D + 0.03);
+    this.pusher.add(this.edgeBar);
     const led2 = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2 - 0.4, 0.12, 0.1), this.pusherLed);
-    led2.position.set(0, -ph + 0.4, D + 0.03);
+    led2.position.set(0, -ph + 0.2, D + 0.03);
     this.pusher.add(led2);
     const pEdge = new THREE.Mesh(new THREE.BoxGeometry(PUSHER.halfW * 2, 0.12, 0.2), M.chrome);
     pEdge.position.set(0, ph - 0.06, D - 0.1);
@@ -453,39 +390,8 @@ export class Machine {
     this.pusher.position.set(0, PUSHER.gapBelow + PUSHER.h / 2, -5 - D);
     root.add(this.pusher);
 
-    // ---------------- 発射機 ----------------
-    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, W * 2, 16), M.chrome);
-    rail.rotation.z = Math.PI / 2;
-    rail.position.set(0, LAUNCHER.y + 1.25, LAUNCHER.z - 0.4);
-    root.add(rail);
-    const sled = new THREE.Mesh(new RoundedBoxGeometry(2.8, 1.5, 1.9, 3, 0.4), M.chrome);
-    sled.castShadow = true;
-    const nozzle = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.35, 1.0, 0.5, 24, 1, true),
-      new THREE.MeshStandardMaterial({ color: 0x2a3155, metalness: 0.8, roughness: 0.3, side: THREE.DoubleSide }),
-    );
-    nozzle.position.y = -0.95;
-    const tip = new THREE.Mesh(
-      new THREE.TorusGeometry(1.2, 0.09, 8, 32),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 2.0, 2.6) }),
-    );
-    tip.rotation.x = Math.PI / 2;
-    tip.position.y = -1.2;
-    this.launcher.add(sled, nozzle, tip);
-    this.aimMat = new THREE.MeshBasicMaterial({
-      map: glowTexture(),
-      color: new THREE.Color(0.5, 1.6, 2.2),
-      transparent: true,
-      opacity: 0.32,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const lineH = LAUNCHER.y - 1.3 - (PUSHER_TOP + 0.4);
-    this.aimLine = new THREE.Mesh(new THREE.PlaneGeometry(0.7, lineH), this.aimMat);
-    this.aimLine.position.y = -1.3 - lineH / 2;
-    this.launcher.add(this.aimLine);
-    this.launcher.position.set(0, LAUNCHER.y, LAUNCHER.z);
-    root.add(this.launcher);
+    // ---------------- 左右のレール ----------------
+    root.add(this.rails.root);
 
     // ---------------- LED ----------------
     this.buildLeds(top);
@@ -552,9 +458,9 @@ export class Machine {
     // 看板のまわり（楕円）
     for (let i = 0; i < 34; i++) {
       const a = (i / 34) * Math.PI * 2;
-      const p = new THREE.Vector3(Math.cos(a) * 12.6, Math.sin(a) * 3.75, 0.2);
+      const p = new THREE.Vector3(Math.cos(a) * 12.5, Math.sin(a) * 2.3, 0.2);
       p.applyAxisAngle(new THREE.Vector3(1, 0, 0), -0.25);
-      p.add(new THREE.Vector3(0, lcdTopPos.y + 4.4, lcdTopPos.z - 1.6));
+      p.add(new THREE.Vector3(0, lcdTopPos.y + SIGN_UP, lcdTopPos.z - 1.6));
       add(p, 4, i / 34);
     }
     const geo = new THREE.SphereGeometry(0.2, 10, 8);
@@ -581,28 +487,41 @@ export class Machine {
   onWin() {
     this.winGlow = Math.min(1.6, this.winGlow + 0.35);
   }
-  /** スターホールに入った（色は保留の色） */
-  onHole(color: THREE.Color | null) {
-    this.holeGlow = 1.6;
-    this.holeColor.copy(color ?? new THREE.Color(0.6, 0.7, 1.2));
-  }
   onPocket() {
     this.pocketGlow = 2;
   }
   onLost(x: number) {
     this.slotGlow[x < 0 ? 0 : 1] = 1.4;
   }
+  /** 上段から1枚落ちた（slide：星なだれの最中） */
+  onFall(slide: boolean) {
+    this.edgeGlow = Math.min(1.2, this.edgeGlow + 0.4);
+    if (slide) this.slideT = 0.9;
+  }
 
   // ------------------------------------------------------------------
   // 毎フレーム
 
-  /** スターホールの中心（ワールド座標） */
-  holePosition(out = new THREE.Vector3()): THREE.Vector3 {
-    return out.set(0, PUSHER_TOP, this.pusher.position.z + PUSHER.depth / 2 - HOLE.inset);
+  /** スターホールの中心（ワールド座標）。out 正面から手前へ前に出した位置 */
+  holePosition(out = new THREE.Vector3(), forward = 0): THREE.Vector3 {
+    return out.set(0, HOLE.cy, this.pusher.position.z + PUSHER.depth / 2 + forward);
   }
 
   updateKinematics(pusherFront: number, guard: number) {
     this.pusher.position.z = pusherFront - PUSHER.depth / 2;
+    // いま1往復のどこか（0.25 = いちばん手前、0.5 = まん中を奥へ、0.75 = いちばん奥）。
+    // 出ているときに撃つと上段に乗り、奥へ引くときに撃つと穴に入りやすい
+    const q = Math.asin(THREE.MathUtils.clamp((PUSHER.frontMid - pusherFront) / PUSHER.stroke, -1, 1)) / (Math.PI * 2);
+    // 物理の返事がおくれて同じ位置のままのコマでは、向きを変えない（矢印がちらつくため）
+    if (pusherFront !== this.lastFront) this.goingBack = pusherFront < this.lastFront;
+    this.lastFront = pusherFront;
+    let turn = this.goingBack ? 0.5 + q : 1 - q;
+    // フィーバー中（横の穴がふさがっている間）はプッシャーが速いので、転がって着くまでに進む分（約0.7秒）を足す
+    if (guard > 0.5) turn += 0.7 * (1 / PUSHER.periodFever - 1 / PUSHER.period);
+    // 見てから指が動くまでの約0.2秒だけ、早めに光らせて、早めに消す
+    turn += 0.2 / PUSHER.period;
+    this.holeChance = windowGlow(turn, SHOT.hole);
+    this.deckChance = windowGlow(turn, SHOT.deck);
     const pitW = FIELD.halfW - FIELD.slotInner;
     for (const g of this.guards) {
       const s = g.userData.side as number;
@@ -611,52 +530,21 @@ export class Machine {
     }
   }
 
-  updateLauncher(aim: number, dt: number, firing: boolean) {
-    const target = aim * LAUNCHER.range;
-    this.aimX += (target - this.aimX) * Math.min(1, dt * 22);
-    this.launcher.position.x = this.aimX;
-    this.aimMat.opacity += ((firing ? 0.55 : 0.22) - this.aimMat.opacity) * Math.min(1, dt * 8);
+  /** いま撃つと上段に乗るか（0〜1） */
+  get onDeck(): number {
+    return this.deckChance;
   }
 
-  private updateHole(dt: number, holds: number) {
-    const t = this.time;
-    this.holeSwirl.rotation.z -= dt * (1.5 + this.holeGlow * 6);
-    const g = this.holeGlow;
-    this.holeSwirlMat.color.setRGB(1.2 + g * 1.5, 0.8 + g * 1.2, 2.4 + g);
-    this.holeGlowMat.opacity = 0.18 + g * 0.5;
-    if (g > 0.05) this.holeGlowMat.color.copy(this.holeColor);
-    else this.holeGlowMat.color.setRGB(2.4, 1.8, 0.6);
-    const full = holds >= 4;
-    const n = this.holeLeds.count;
-    const c = this.ledColor;
-    for (let i = 0; i < n; i++) {
-      const u = i / n;
-      if (g > 0.05) {
-        // 入った：保留の色で一周まわる
-        const k = Math.max(0, Math.sin(u * Math.PI * 2 * 2 - t * 26));
-        c.copy(this.holeColor).multiplyScalar(0.6 + k * g * 1.4);
-      } else if (full) {
-        c.setRGB(0.5, 0.35, 0.15);
-      } else {
-        const k = Math.max(0, Math.sin(u * Math.PI * 2 - t * 4));
-        c.setRGB(1.2 + k * 1.6, 0.9 + k * 1.1, 0.3 + k * 0.4);
-      }
-      this.holeLeds.setColorAt(i, c);
-    }
-    if (this.holeLeds.instanceColor) this.holeLeds.instanceColor.needsUpdate = true;
-    this.holeLabelMat.color.setScalar(1 + g * 0.8 + (full ? -0.4 : 0.15 * Math.sin(t * 3)));
-  }
-
-  updateLights(dt: number, holds: number) {
+  /** holeNear：穴に一番近い「転がってきたメダル」までの距離／ full：保留がいっぱい */
+  updateLights(dt: number, holeNear: number, full: boolean) {
     this.time += dt;
     const t = this.time;
     this.winGlow = Math.max(0, this.winGlow - dt * 1.6);
-    this.holeGlow = Math.max(0, this.holeGlow - dt * 1.4);
     this.pocketGlow = Math.max(0, this.pocketGlow - dt * 1.5);
     this.bingo.update(dt);
     this.gimmick.update(dt, t);
     this.portal.update(dt, t);
-    this.updateHole(dt, holds);
+    this.hole.update(dt, t, holeNear, full, this.holeChance);
     this.slotGlow[0] = Math.max(0, this.slotGlow[0] - dt * 2);
     this.slotGlow[1] = Math.max(0, this.slotGlow[1] - dt * 2);
     this.winGlowMat.opacity = 0.3 + this.winGlow * 0.45;
@@ -667,8 +555,20 @@ export class Machine {
     this.pocketMat.color.setRGB(2.0 * pk, 1.3 * pk, 0.35 * pk);
     const mode = this.lightMode;
     // プッシャーの LED
-    if (mode === 'fever' || mode === 'jackpot') this.pusherLed.color.setHSL((t * 0.6) % 1, 1, 0.55).multiplyScalar(2.2);
+    const party = mode === 'fever' || mode === 'jackpot';
+    if (party) this.pusherLed.color.setHSL((t * 0.6) % 1, 1, 0.55).multiplyScalar(2.2);
     else this.pusherLed.color.setRGB(0.3, 1.6 + 0.4 * Math.sin(t * 2), 2.4);
+    // 上段のふち：いま撃つと上段に乗るときは金色、メダルが落ちると白く光る。星なだれの間は虹色
+    this.edgeGlow = Math.max(0, this.edgeGlow - dt * 3.2);
+    this.slideT = Math.max(0, this.slideT - dt);
+    if (this.slideT > 0) this.edgeLed.color.setHSL((t * 1.6) % 1, 1, 0.6).multiplyScalar(2.8);
+    else {
+      // 水色と金色をまぜると白っぽくなるので、金色になりきったら、明るさだけをゆらす
+      this.edgeLed.color.copy(party ? this.pusherLed.color : EDGE_IDLE).lerp(EDGE_DECK, this.deckChance);
+      this.edgeLed.color.multiplyScalar(1 + this.deckChance * 0.25 * Math.sin(t * 14));
+      this.edgeLed.color.lerp(EDGE_FALL, Math.min(1, this.edgeGlow));
+    }
+    this.edgeBar.scale.y = 1 + this.deckChance * 1.2;
     this.fieldMat.emissiveIntensity = mode === 'fever' ? 0.75 + 0.25 * Math.sin(t * 6) : 0.5 + 0.06 * Math.sin(t * 1.3);
     this.logoMat.color.setScalar(1.15 + 0.12 * Math.sin(t * 2.2) + (mode === 'jackpot' ? 0.4 * Math.sin(t * 20) : 0));
 
@@ -745,5 +645,3 @@ export class Machine {
     if (this.leds.instanceColor) this.leds.instanceColor.needsUpdate = true;
   }
 }
-
-export { PUSHER_TOP };

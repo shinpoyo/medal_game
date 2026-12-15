@@ -114,6 +114,21 @@ function holdGlow(color: HoldColor, t: number): string {
   return HOLD_RGB[color][1];
 }
 
+/** 保留ランプの並び */
+const LAMP_Y = 452;
+const LAMP_X0 = REEL_X0 + 100;
+const LAMP_STEP = 58;
+
+/** 液晶の中での、保留ランプの場所（0〜1）。星が飛んでいく先 */
+export function lampSpot(k: number): { u: number; v: number } {
+  return { u: (LAMP_X0 + k * LAMP_STEP) / W, v: LAMP_Y / H };
+}
+
+/** 液晶の中での、JACKPOT の額の場所 */
+export function jpSpot(): { u: number; v: number } {
+  return { u: (W / 2 + 90) / W, v: 46 / H };
+}
+
 export class Lcd {
   readonly canvas: HTMLCanvasElement;
   readonly texture: THREE.CanvasTexture;
@@ -142,6 +157,9 @@ export class Lcd {
   private jpcAnim: ReelAnim | null = null;
   private winSyms: number[] | null = null;
   private dirty = true;
+  /** 保留ランプがともった時刻・JACKPOT がふえた時刻 */
+  private lampAt = [-9, -9, -9, -9];
+  private jpAt = -9;
   private reelGrad: CanvasGradient;
   private reelShade: CanvasGradient;
   /** 画面の更新間隔（秒）。低画質では大きくする */
@@ -185,6 +203,8 @@ export class Lcd {
     this.winSyms = null;
     this.activeColor = spin.plan.firstColor;
     this.activeChangeAt = -9;
+    // 先頭の保留が回り始めたので、ランプの光も1つずつ前へつめる
+    this.lampAt = [...this.lampAt.slice(1), -9];
     this.shooting = [];
     this.cutin = null;
     const r = spin.result;
@@ -206,6 +226,18 @@ export class Lcd {
     this.reachAt = time;
     this.reachKind = spin.result.reach;
     this.flash(this.reachKind === 'nova' ? '#ffffff' : this.reachKind === 'comet' ? '#7fd0ff' : '#ff3355');
+  }
+
+  /** 星が着いて、k 番目の保留がともった */
+  onHoldLand(k: number, time: number) {
+    if (k >= 0 && k < this.lampAt.length) this.lampAt[k] = time;
+    this.dirty = true;
+  }
+
+  /** 保留がいっぱいのときに入った：JACKPOT の額がふえる */
+  onJpPlus(time: number) {
+    this.jpAt = time;
+    this.dirty = true;
   }
 
   /** 保留の色が変わった */
@@ -298,7 +330,9 @@ export class Lcd {
       this.shooting.length > 0 ||
       this.cutin !== null ||
       view.time < this.meteorUntil + 0.5 ||
-      this.rainbowFlash > 0;
+      this.rainbowFlash > 0 ||
+      this.lampAt.some((a) => view.time - a < 0.7) ||
+      view.time - this.jpAt < 0.8;
     const interval = animating ? this.minInterval : 1 / 12;
     if (!this.dirty && this.redrawAcc < interval) return;
     this.redrawAcc = 0;
@@ -632,7 +666,14 @@ export class Lcd {
     ctx.fillStyle = jg;
     ctx.shadowColor = 'rgba(255,170,0,0.9)';
     ctx.shadowBlur = 14;
+    const jpAge = t - this.jpAt;
+    const jpPop = jpAge >= 0 && jpAge < 0.6 ? 1 + 0.35 * (1 - jpAge / 0.6) : 1;
+    ctx.save();
+    ctx.translate(W / 2 + 90, 46);
+    ctx.scale(jpPop, jpPop);
+    ctx.translate(-(W / 2 + 90), -46);
     ctx.fillText(fmt(view.jpPool), W / 2 + 90, 46);
+    ctx.restore();
     ctx.shadowBlur = 0;
 
     const reach = this.reachAt >= 0;
@@ -718,16 +759,27 @@ export class Lcd {
     ctx.stroke();
 
     // 保留ランプ（色つき）
-    const hy = 452;
+    const hy = LAMP_Y;
     ctx.font = `800 26px ${JA}`;
     ctx.fillStyle = '#b9c6ff';
     ctx.textAlign = 'left';
     ctx.fillText('保留', REEL_X0, hy + 2);
     for (let k = 0; k < 4; k++) {
-      const x = REEL_X0 + 100 + k * 58;
+      const x = LAMP_X0 + k * LAMP_STEP;
       const col = view.holdColors[k];
+      const age = t - this.lampAt[k];
+      const pop = col && age >= 0 && age < 0.45 ? 1 + 0.7 * (1 - age / 0.45) ** 2 : 1;
+      if (col && age >= 0 && age < 0.55) {
+        ctx.strokeStyle = holdGlow(col, t);
+        ctx.globalAlpha = 1 - age / 0.55;
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.arc(x, hy, 20 + age * 85, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       ctx.beginPath();
-      ctx.arc(x, hy, 19, 0, Math.PI * 2);
+      ctx.arc(x, hy, 19 * pop, 0, Math.PI * 2);
       if (col) {
         ctx.fillStyle = holdGradient(ctx, col, x, hy, 20, t);
         ctx.shadowColor = holdGlow(col, t);
@@ -784,7 +836,7 @@ export class Lcd {
       col = '#ffffff';
       ctx.font = '900 34px Orbitron, "Arial Black", sans-serif';
     } else {
-      msg = Math.floor(t * 0.5) % 2 ? 'STAR HOLE をねらえ！' : 'まん中の穴に入ると抽選！';
+      msg = Math.floor(t * 0.5) % 2 ? '光る輪に転がしこめ！' : '穴に入ると抽選スタート！';
       ctx.font = `800 28px ${JA}`;
     }
     ctx.fillStyle = col;

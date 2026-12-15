@@ -3,28 +3,30 @@ import '@fontsource/orbitron/700.css';
 import '@fontsource/orbitron/900.css';
 import './style.css';
 import * as THREE from 'three';
-import { METEOR, RESCUE_AMOUNT, RESCUE_BELOW, type Outcome } from './core/balance.ts';
+import { AVALANCHE, HOLD_FLIGHT, MAX_HOLDS, METEOR, RESCUE_AMOUNT, RESCUE_BELOW, type Outcome } from './core/balance.ts';
+import { armYaw } from './core/arm.ts';
 import { reachCells } from './core/bingo.ts';
-import { BALL_DROP, BALL_POCKET, FIELD, LAUNCHER, PAYOUT_DROP, STORAGE_PREFIX } from './core/config.ts';
+import { ARM, BALL_DROP, BALL_POCKET, FIELD, HOLE, PAYOUT_DROP, PUSHER, PUSHER_TOP, STORAGE_PREFIX } from './core/config.ts';
 import { GameCore, type CoreEvent } from './core/game.ts';
 import { colorRank, type HoldColor, type SpinPlan } from './core/notice.ts';
 import type { ReachKind } from './core/slot.ts';
 import { makeRng } from './core/rng.ts';
-import { SAVE_KEY, loadSave, todayString, writeSave, type KV, type SaveData, type Settings } from './core/save.ts';
+import { SAVE_KEY, freshTuned, loadSave, todayString, writeSave, type KV, type SaveData, type Settings } from './core/save.ts';
 import { AudioEngine, type MusicMode } from './audio/audio.ts';
 import { PhysicsClient } from './physics/client.ts';
-import { H, STRIDE } from './physics/protocol.ts';
+import { COIN_ROLLING, H, STRIDE } from './physics/protocol.ts';
 import type { FieldSave } from './physics/protocol.ts';
 import { Haptics } from './ui/haptics.ts';
 import { Hud } from './ui/hud.ts';
 import { Input } from './ui/input.ts';
 import { Backdrop } from './view/backdrop.ts';
 import { CoinView } from './view/coins.ts';
-import { Lcd } from './view/lcd.ts';
+import { Lcd, jpSpot, lampSpot } from './view/lcd.ts';
 import { BINGO_ROLL } from './view/bingoBoard.ts';
-import { Machine, lcdTop } from './view/machine.ts';
+import { Machine, SIGN_UP, lcdPoint, lcdTop } from './view/machine.ts';
 import { Particles } from './view/particles.ts';
 import { Stage, type QualityLevel, type ViewSpec } from './view/stage.ts';
+import { StarFlights } from './view/starFlight.ts';
 
 // ---------------------------------------------------------------------------
 // 下準備
@@ -106,7 +108,7 @@ function playView(aspect: number): ViewSpec {
   const W = FIELD.halfW;
   const portrait = aspect < 0.85;
   return {
-    pitch: portrait ? 0.9 : 0.8,
+    pitch: portrait ? 0.76 : 0.7,
     yaw: 0,
     fov: portrait ? 42 : 34,
     points: [
@@ -118,8 +120,11 @@ function playView(aspect: number): ViewSpec {
       // 液晶の上の角と看板
       V(-11.2, top.y + 0.3, top.z),
       V(11.2, top.y + 0.3, top.z),
-      // 看板の上の角（横長の画面では看板は少し切れてもよい）
-      ...(portrait ? [V(-12.2, top.y + 6.6, top.z - 2.3), V(12.2, top.y + 6.6, top.z - 2.3)] : [V(0, top.y + 3.2, top.z - 1.6)]),
+      // 左右のレールの付け根
+      V(-12.7, ARM.pivotY + 1, ARM.pivotZ),
+      V(12.7, ARM.pivotY + 1, ARM.pivotZ),
+      // 看板の上の角
+      V(0, top.y + SIGN_UP + (portrait ? 2.5 : 1.7), top.z - 2.3),
     ],
     target: V(0, 7, -5),
   };
@@ -142,18 +147,22 @@ const ease = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 
 // ---------------------------------------------------------------------------
 // ヒント（やりながら覚える）
 
+// 1・2・8・256 は、穴がプッシャーの上にあったころの説明。遊び方が変わったので新しい番号にして、
+// 前から遊んでいる人にも1回出す
 const TIP = {
-  hold: 1,
-  hole: 2,
   firstWin: 4,
-  firstSpin: 8,
   lost: 16,
   auto: 32,
   ball: 64,
   rescue: 128,
-  holdsFull: 256,
   bingo: 512,
   holdColor: 1024,
+  hold: 2048,
+  hole: 4096,
+  firstSpin: 8192,
+  holdsFull: 16384,
+  deck: 32768,
+  avalanche: 65536,
 } as const;
 
 /** 保留の色を光の色に */
@@ -197,13 +206,19 @@ async function boot() {
 
   // ---------------- 画面 ----------------
   const canvas = document.getElementById('scene') as HTMLCanvasElement;
-  const initialQuality = settings.quality === 'auto' ? autoQuality() : settings.quality;
+  /** 前に遊んだときの、画質の自動調整の結果 */
+  const tuned = settings.quality === 'auto' ? freshTuned(save.tuned, Date.now()) : null;
+  let tunedAt = tuned?.at ?? Date.now();
+  const initialQuality = tuned?.quality ?? (settings.quality === 'auto' ? autoQuality() : settings.quality);
   const stage = new Stage(canvas, initialQuality);
+  if (tuned) stage.setDprScale(tuned.scale);
   const lcd = new Lcd();
   const machine = new Machine(lcd.texture, initialQuality === 'low' ? 512 : 1024);
   stage.scene.add(machine.root);
   const coins = new CoinView(stage.scene, initialQuality);
   const particles = new Particles(stage.scene);
+  const flights = new StarFlights();
+  stage.scene.add(flights.root);
   const backdrop = new Backdrop(stage.scene);
   const audio = new AudioEngine();
   const haptics = new Haptics();
@@ -214,14 +229,15 @@ async function boot() {
   const applyQualityExtras = (q: QualityLevel) => {
     particles.budget = q === 'high' ? 1 : q === 'medium' ? 0.8 : 0.5;
     lcd.minInterval = q === 'high' ? 1 / 60 : q === 'medium' ? 1 / 30 : 1 / 20;
+    machine.hole.setLight(q !== 'low');
   };
   applyQualityExtras(initialQuality);
 
   hud.setProgress(0.3, '物理エンジンを準備中…');
   await nextFrame();
-  // 最初の描画（シェーダーの準備）を先にすませる
+  // 物理の準備を待つ間に、シェーダーを作っておく
   stage.fit(titleView(stage.width / stage.height, 0));
-  stage.renderer.compile(stage.scene, stage.camera);
+  const shaders = stage.compile();
 
   // ---------------- 物理 ----------------
   const physics = new PhysicsClient();
@@ -235,7 +251,7 @@ async function boot() {
   hud.setProgress(0.85, 'もうすぐ…');
 
   // ---------------- ゲーム ----------------
-  const game = new GameCore(save, makeRng(), (c) => physics.send(c), LAUNCHER.range);
+  const game = new GameCore(save, makeRng(), (c) => physics.send(c), ARM.range);
   game.balls = Math.floor(init.field.balls.length / 7);
   if (game.balls === 0) {
     game.balls = 1;
@@ -265,10 +281,15 @@ async function boot() {
   let jackpotLight = 0;
   let premiumLight = 0;
   let meteorLight = 0;
+  /** 星なだれのボーナスが降っている間（降ってくるメダルに光の尾をつける） */
+  let slideLight = 0;
   let reachOn = false;
   let reachKind: 'normal' | 'comet' | 'nova' = 'normal';
   let heartbeatT = 0;
   let trailAcc = 0;
+  let rollAcc = 0;
+  /** 「おしい！」を続けて出しすぎないための休み */
+  let nearCd = 0;
   const holdColors: HoldColor[] = [];
   let jpcTickAcc = 0;
   let playerLaunches = 0;
@@ -292,6 +313,8 @@ async function boot() {
     if (hasTip(b) || state !== 'play') return;
     // リーチになるスロットや大当たりの最中は、液晶をかくさないように説明を出さない（次の機会に出す）
     if (reachOn || (game.spin && game.spin.result.reach !== 'none') || game.jpc || jackpotLight > 0 || premiumLight > 0) return;
+    // 説明は1つずつ（出ている間に来たものは、次の機会に）
+    if (hud.tipVisible) return;
     markTip(b);
     hud.toast(html, 'tip', dur);
   };
@@ -306,7 +329,7 @@ async function boot() {
   const hudInsets = () => {
     // 横向きのスマホでは HUD を左右の端に寄せるので、上下はあけなくてよい（style.css と合わせる）
     const landscapeShort = stage.width > stage.height && stage.height <= 560;
-    return landscapeShort ? { top: 6 + insets.top, bottom: 6 + insets.bottom } : { top: 58 + insets.top, bottom: 80 + insets.bottom };
+    return landscapeShort ? { top: 6 + insets.top, bottom: 6 + insets.bottom } : { top: 54 + insets.top, bottom: 66 + insets.bottom };
   };
   const computePlayFrame = () => {
     const hi = hudInsets();
@@ -319,21 +342,30 @@ async function boot() {
     particles.setViewport(h, stage.camera.fov);
     backdrop.setViewport(h, stage.camera.fov);
   };
+  // 大きさを変えると画面がいったん消えるので、かならず次のコマの「描く前」にまとめて行う
+  // （描いたあとに変えると、1コマだけまっ黒になる）
   let resizeQueued = false;
   const onResize = () => {
-    if (resizeQueued) return;
     resizeQueued = true;
-    requestAnimationFrame(() => {
-      resizeQueued = false;
-      insets = safeInsets();
-      stage.resize();
-      computePlayFrame();
-      if (camState.mode === 'play') {
-        stage.basePos.copy(camState.to.pos);
-        stage.baseTarget.copy(camState.to.target);
-      }
-      onViewport();
-    });
+  };
+  const applyResize = () => {
+    resizeQueued = false;
+    insets = safeInsets();
+    stage.resize();
+    computePlayFrame();
+    if (camState.mode === 'play') {
+      stage.basePos.copy(camState.to.pos);
+      stage.baseTarget.copy(camState.to.target);
+    }
+    onViewport();
+  };
+  /** 画質を変える。新しく要るものの用意は、その場で1回にまとめてすませる（あとで少しずつ止まらないように） */
+  const changeQuality = (q: QualityLevel) => {
+    stage.dprScale = 1;
+    stage.setQuality(q);
+    applyQualityExtras(q);
+    onViewport();
+    stage.drawAllOnce();
   };
   window.addEventListener('resize', onResize);
   window.visualViewport?.addEventListener('resize', onResize);
@@ -346,6 +378,8 @@ async function boot() {
     tmpV.set(x, y, z).project(stage.camera);
     return { x: ((tmpV.x + 1) / 2) * stage.width, y: ((1 - tmpV.y) / 2) * stage.height };
   };
+  /** 上段のまん中あたり（「IN!」の文字と重ならないように、少し奥） */
+  const deckScreen = (x: number) => toScreen(x, PUSHER_TOP + 3, (FIELD.backZ + PUSHER.frontMid) / 2);
 
   // ---------------- 操作 ----------------
   const input = new Input(canvas, {
@@ -396,6 +430,13 @@ async function boot() {
     rescueAt: meta.rescueAt,
     tips: meta.tips,
     settings: { ...settings },
+    // いちばん軽い画質は覚えない（たまたま重かっただけのことがあるので、次は1つ上からはじめる）
+    tuned:
+      settings.quality !== 'auto'
+        ? null
+        : stage.quality === 'low'
+          ? { quality: 'medium', scale: 0.7, at: tunedAt }
+          : { quality: stage.quality, scale: stage.dprScale, at: tunedAt },
     field,
     savedAt: 0,
   });
@@ -439,6 +480,7 @@ async function boot() {
       },
       onMenu: (open) => {
         paused = open;
+        if (open) audio.setRolling(0, 0);
         input.enabled = !open && state === 'play';
         input.release();
         if (open) {
@@ -456,12 +498,9 @@ async function boot() {
         haptics.enabled = settings.vibrate;
         hud.setFpsVisible(settings.showFps);
         if (qualityChanged) {
-          const q = settings.quality === 'auto' ? autoQuality() : settings.quality;
-          stage.setQuality(q);
-          stage.setDprScale(1);
-          applyQualityExtras(q);
+          changeQuality(settings.quality === 'auto' ? autoQuality() : settings.quality);
           perf.reset();
-          onResize();
+          tunedAt = Date.now();
         }
         saveNow();
       },
@@ -492,6 +531,7 @@ async function boot() {
     audio.button();
     haptics.fire('tap', true);
     state = 'play';
+    perf.reset();
     hud.leaveTitle();
     input.enabled = !paused;
     camState.mode = 'toPlay';
@@ -510,7 +550,7 @@ async function boot() {
       }, 900);
     }
     if (!hasTip(TIP.hold)) {
-      hud.showHint('画面を<b>押しっぱなし</b>で発射<br />左右に<b>なぞって</b>ねらう');
+      hud.showHint('<b>押しっぱなし</b>で、左右のレールからメダルが転がる<br />左右に<b>なぞって</b>、<b>光る輪</b>に転がしこもう');
     }
     saveNow();
   };
@@ -524,6 +564,9 @@ async function boot() {
   const meteorBlue = new THREE.Color(1.0, 1.8, 2.8);
   const tmpC = new THREE.Color();
   const holePos = new THREE.Vector3();
+  const tmpP = new THREE.Vector3();
+  const holeViolet = new THREE.Color(1.5, 1.0, 2.8);
+  const nearOrange = new THREE.Color(2.6, 1.0, 0.3);
   const pan = (x: number) => Math.max(-1, Math.min(1, x / FIELD.halfW));
   const playing = () => state === 'play';
   const shake = (n: number) => {
@@ -580,7 +623,8 @@ async function boot() {
   const direct = (ev: CoreEvent) => {
     switch (ev.e) {
       case 'launch':
-        if (playing()) audio.launch();
+        machine.rails.fire(ev.side);
+        if (playing()) audio.launch(ev.side * 0.7);
         if (game.trigger || game.auto) {
           playerLaunches++;
           if (playerLaunches >= 6 && !hasTip(TIP.hold)) {
@@ -588,8 +632,8 @@ async function boot() {
             hud.showHint(null);
           }
         }
-        if (game.stats.launched === 30 && game.stats.holeIns === 0) tip(TIP.hole, 'プッシャーの上の<b>STAR HOLE</b>（光る穴）にメダルを入れよう');
-        if (game.stats.launched === 80) tip(TIP.auto, '右下の<b>AUTO</b>で自動発射もできるよ');
+        if (game.stats.launched >= 45) tip(TIP.hole, 'コツ：<b>矢印が光って流れるとき</b>（プッシャーが奥へ引くとき）に撃つと、穴に入りやすい！', 5);
+        if (game.stats.launched >= 90) tip(TIP.auto, '右下の<b>AUTO</b>で自動発射もできるよ');
         break;
       case 'win': {
         const silver = ev.kind === 1;
@@ -609,19 +653,101 @@ async function boot() {
         tip(TIP.lost, '横の<b>赤い穴</b>に落ちたメダルはなくなるよ');
         break;
       case 'hole': {
-        machine.onHole(ev.color ? holdLight(ev.color, tmpC) : null);
-        machine.holePosition(holePos);
         const rank = ev.color ? colorRank(ev.color) : 0;
-        particles.holeBurst(holePos.x, holePos.y + 0.3, holePos.z, ev.color ? holdLight(ev.color, tmpC) : white, rank >= 3);
+        const strong = rank >= 3;
+        const light = (ev.color ? holdLight(ev.color, tmpC) : tmpC.copy(gold)).clone();
+        // ふつう（白）の保留は、まぶしすぎないように紫の光で
+        const flash = ev.color === 'white' ? holeViolet : light;
+        machine.hole.enter(flash, strong);
+        machine.holePosition(holePos, 0.6);
+        particles.holeBurst(holePos.x, holePos.y, holePos.z, flash, strong);
+        // 星が、保留のランプ（いっぱいのときは JACKPOT の額）まで飛んでいく
+        const { accepted, id } = ev;
+        flights.launch(
+          holePos,
+          (out) => {
+            const p = accepted ? lampSpot(game.holdSlot(id)) : jpSpot();
+            return lcdPoint(p.u, p.v, out);
+          },
+          light,
+          HOLD_FLIGHT,
+          strong ? 1.35 : 1.05,
+          accepted ? null : () => lcd.onJpPlus(clock),
+        );
         if (!playing()) break;
-        audio.holeIn(ev.accepted, rank);
-        haptics.fire(rank >= 3 ? 'win' : 'hole');
-        if (ev.accepted && rank >= 3) shake(0.15);
-        if (ev.accepted) tip(TIP.firstSpin, '<b>STAR HOLE</b> に入ると<b>スロット</b>が回る！ 保留は4つまで');
-        else tip(TIP.holdsFull, '保留がいっぱい。でも<b>ビンゴ</b>は進むよ');
+        audio.holeIn(ev.accepted, rank, ev.combo);
+        haptics.fire(strong ? 'win' : 'hole');
+        shake(strong ? 0.3 : 0.16);
+        nearCd = Math.max(nearCd, 0.8);
+        const p = toScreen(holePos.x, holePos.y + HOLE.r + 3.4, holePos.z);
+        hud.popup(p.x, p.y, ev.combo > 1 ? `IN! ×${ev.combo}` : 'IN!', `in ${ev.color ?? 'gold'}`);
+        if (ev.accepted) tip(TIP.firstSpin, '<b>入った！</b> 光の星が保留になって、<b>スロット</b>が回るよ（4つまでたまる）');
+        else {
+          const q = toScreen(0, lcdTop().y - 1, lcdTop().z);
+          hud.popup(q.x, q.y, `JP +${ev.jp}`, 'silver');
+          tip(TIP.holdsFull, '保留がいっぱいのときは、<b>JACKPOT</b>がふえるよ。<b>ビンゴ</b>も進む');
+        }
         if (ev.accepted && ev.color && ev.color !== 'white' && game.stats.holeIns > 3) {
           tip(TIP.holdColor, '保留の<b>色</b>が赤や金だとチャンス！', 3.2);
         }
+        break;
+      }
+      case 'holdLand': {
+        lcd.onHoldLand(ev.index, clock);
+        const s = lampSpot(ev.index);
+        lcdPoint(s.u, s.v, tmpP);
+        particles.burst(tmpP.x, tmpP.y, tmpP.z + 0.4, 16, holdLight(ev.color, tmpC), 9);
+        if (playing()) audio.holdLand(ev.index, colorRank(ev.color));
+        break;
+      }
+      case 'near': {
+        if (nearCd > 0) break;
+        nearCd = 4;
+        machine.hole.near();
+        machine.holePosition(holePos, 0.8);
+        particles.burst(ev.x, 1.2, holePos.z + 0.4, 8, nearOrange, 7);
+        if (!playing()) break;
+        audio.near();
+        const p = toScreen(ev.x, holePos.y + HOLE.r + 0.6, holePos.z);
+        hud.popup(p.x, p.y, 'おしい！', 'near');
+        break;
+      }
+      case 'fall': {
+        // 上段から下段へ落ちた。続けて落ちるほど、ふちの光と音が強くなる
+        const slide = ev.n >= AVALANCHE.min;
+        machine.onFall(slide);
+        machine.holePosition(holePos, 0.5);
+        particles.burst(ev.x, PUSHER_TOP, holePos.z, slide ? 6 : 2, slide ? white : gold, slide ? 9 : 5);
+        if (!playing()) break;
+        if (ev.n >= 3) audio.deckFall(ev.n, pan(ev.x));
+        if (ev.n >= AVALANCHE.show) {
+          const c = deckScreen(PUSHER.halfW - 3.4);
+          hud.deckCount(c.x, c.y, ev.n, slide);
+        }
+        if (ev.n === AVALANCHE.min) {
+          audio.avalanche();
+          haptics.fire('big');
+          shake(0.28);
+          machine.pulse(0xffe9a8, 0.8, 'sweep');
+          // 右どなりに枚数が出るので、少し左へ
+          const p = deckScreen(-2.8);
+          hud.popup(p.x, p.y, '星なだれ！', 'slide');
+        }
+        if (game.stats.launched >= 20 && ev.n >= 3) {
+          tip(TIP.deck, '<b>ふちが金色のとき</b>（プッシャーが手前に出ているとき）に撃つと、<b>上段</b>に乗る。上段のメダルは、押されて下へ落ちるよ', 5);
+        }
+        break;
+      }
+      case 'avalanche': {
+        slideLight = AVALANCHE.delay + ev.pay * AVALANCHE.interval + 0.8;
+        if (!playing()) break;
+        audio.starRain(ev.pay, AVALANCHE.delay, AVALANCHE.interval);
+        haptics.fire('win');
+        const c = deckScreen(PUSHER.halfW - 3.4);
+        hud.deckCount(c.x, c.y, ev.n, true);
+        const q = toScreen(0, 3, 5);
+        hud.popup(q.x, q.y, `+${ev.pay}`, 'slide pay');
+        tip(TIP.avalanche, `<b>星なだれ！</b> 上段から続けて<b>${AVALANCHE.min}枚</b>以上落ちると、星のメダルが降ってくる`, 5);
         break;
       }
       case 'holdChange': {
@@ -854,18 +980,31 @@ async function boot() {
   const readSnapshot = (sn: Float32Array, dt: number) => {
     const nCoins = sn[H.nCoins] | 0;
     const nBalls = sn[H.nBalls] | 0;
+    // 転がっているメダルに、光の尾をつける
+    rollAcc += dt;
+    let rollers = 0;
+    let rollX = 0;
+    const mark = rollAcc >= 1 / 45;
+    if (mark) rollAcc = 0;
+    for (let i = 0, k = H.size; i < nCoins; i++, k += STRIDE) {
+      if (sn[k] < COIN_ROLLING) continue;
+      rollers++;
+      rollX += sn[k + 1];
+      if (mark && rollers <= 14) particles.rollTrail(sn[k + 1], sn[k + 2], sn[k + 3], (sn[k] | 0) % COIN_ROLLING === 1 ? white : gold);
+    }
+    if (playing()) audio.setRolling(rollers, rollers ? pan(rollX / rollers) : 0);
     // 流星群・フィーバーの雨：空中のメダルに光の尾をつける
     trailAcc += dt;
     if (trailAcc >= 1 / 30) {
       trailAcc = 0;
-      if (meteorLight > 0 || game.fever.active) {
+      if (meteorLight > 0 || slideLight > 0 || game.fever.active) {
         let k = H.size;
         let made = 0;
         for (let i = 0; i < nCoins && made < 24; i++, k += STRIDE) {
           const y = sn[k + 2];
           const z = sn[k + 3];
-          if (y > 5 && z > -3) {
-            particles.trail(sn[k + 1], y, z, (sn[k] | 0) === 1 ? white : meteorLight > 0 ? meteorBlue : gold);
+          if (sn[k] < COIN_ROLLING && y > 5 && z > -3) {
+            particles.trail(sn[k + 1], y, z, (sn[k] | 0) % COIN_ROLLING === 1 ? white : meteorLight > 0 ? meteorBlue : gold);
             made++;
           }
         }
@@ -896,6 +1035,7 @@ async function boot() {
   };
 
   // ---------------- 画質の自動調整 ----------------
+  // 変えるときに画面が一瞬止まるので、できるだけタイトルのうちに決めて、結果は次に遊ぶときのために覚えておく
   const perf = {
     warm: 0,
     sum: 0,
@@ -906,48 +1046,58 @@ async function boot() {
       this.frames = 0;
     },
     track(rawDt: number) {
-      if (settings.quality !== 'auto' || state !== 'play' || paused) return;
+      if (settings.quality !== 'auto' || paused) return;
+      const title = state === 'title';
       this.warm += rawDt;
-      if (this.warm < 5 || rawDt > 0.25) return;
+      if (this.warm < (title ? 1 : 5) || rawDt > 0.25) return;
       this.sum += rawDt;
       this.frames++;
-      if (this.sum < 3) return;
+      if (this.sum < (title ? 1 : 3)) return;
+      // 穴に入った直後や、リーチ・大当たりの最中は変えない
+      if (flights.busy || reachOn || game.jpc || jackpotLight > 0 || premiumLight > 0) return;
       const avg = this.sum / this.frames;
       this.sum = 0;
       this.frames = 0;
       if (avg > 1 / 42) {
         if (stage.dprScale > 0.75) {
-          stage.setDprScale(Math.max(0.7, stage.dprScale - 0.15));
+          // 重さに合わせて一度に下げる（何度も止まらないように）
+          const fit = stage.dprScale * Math.sqrt(1 / 50 / avg);
+          stage.setDprScale(Math.max(0.7, Math.min(stage.dprScale - 0.15, fit)));
+          onViewport();
         } else if (stage.quality === 'high' || (stage.quality === 'medium' && avg > 1 / 28)) {
-          const q: QualityLevel = stage.quality === 'high' ? 'medium' : 'low';
-          stage.setQuality(q);
-          stage.setDprScale(1);
-          applyQualityExtras(q);
+          changeQuality(stage.quality === 'high' ? 'medium' : 'low');
         } else {
           return;
         }
-        this.warm = 2;
-        onResize();
-      } else if (avg < 1 / 56 && stage.dprScale < 1) {
+        this.warm = title ? 0.5 : 2;
+      } else if (title && avg < 1 / 56 && stage.dprScale < 1) {
+        // 上げるのはタイトルのときだけ（遊んでいる途中に、上げたり下げたりをくり返さないように）
         stage.setDprScale(Math.min(1, stage.dprScale + 0.1));
-        onResize();
+        onViewport();
+        this.warm = 0.5;
       }
     },
   };
 
   // ---------------- 毎フレーム ----------------
   let musicMode: MusicMode = 'off';
+  /** 確認用のスローモーション（ふだんは 1） */
+  let timeScale = 1;
 
   const frame = (now: number) => {
     requestAnimationFrame(frame);
     const rawDt = Math.max(0, (now - last) / 1000);
     last = now;
-    const dt = Math.min(rawDt, 0.1);
+    const dt = Math.min(rawDt, 0.1) * timeScale;
     clock += dt;
+    nearCd -= dt;
+    perf.track(rawDt);
+    if (resizeQueued) applyResize();
 
     input.update(dt);
     if (!paused) {
       if (state === 'play') game.update(dt);
+      else game.idle();
       physics.step(dt);
     }
 
@@ -987,6 +1137,7 @@ async function boot() {
     jackpotLight = Math.max(0, jackpotLight - dt);
     premiumLight = Math.max(0, premiumLight - dt);
     meteorLight = Math.max(0, meteorLight - dt);
+    slideLight = Math.max(0, slideLight - dt);
     if (!game.spin) reachOn = false;
     const reaching = reachOn && !!game.spin;
     machine.lightMode =
@@ -1019,8 +1170,20 @@ async function boot() {
     }
     holdColors.length = 0;
     for (const h of game.holdQueue) holdColors.push(h.plan.firstColor);
-    machine.updateLauncher(game.aim, dt, (game.trigger || game.auto) && state === 'play');
-    machine.updateLights(dt, game.holds);
+    const firing = (game.trigger || game.auto) && state === 'play';
+    machine.rails.update(
+      dt,
+      clock,
+      snap ? snap[H.yawL] : armYaw(-1, 0),
+      snap ? snap[H.yawR] : armYaw(1, 0),
+      game.aim * ARM.range,
+      snap ? snap[H.pusherFront] : PUSHER.frontMid,
+      machine.onDeck,
+      firing,
+      game.fever.active,
+    );
+    machine.updateLights(dt, snap ? snap[H.holeNear] : 99, game.holds >= MAX_HOLDS);
+    flights.update(dt, stage.camera, (x, y, z, c) => particles.trail(x, y, z, c));
     particles.update(dt);
     backdrop.update(clock);
     lcd.update(dt, {
@@ -1078,7 +1241,6 @@ async function boot() {
     }
 
     // FPS
-    perf.track(rawDt);
     if (settings.showFps) {
       fpsAcc += rawDt;
       fpsFrames++;
@@ -1125,8 +1287,17 @@ async function boot() {
       /** ビンゴのマスを開ける（cell 0〜8。省略するとランダム） */
       bingo: (cell?: number) => {
         game.debug.bingoCell = cell ?? null;
-        game.onSim([{ t: 'hole', x: 0 }]);
+        game.onSim([{ t: 'hole', x: 0, y: HOLE.cy, rolled: true }]);
       },
+      /** スローモーション（1 = ふつう） */
+      speed: (k: number) => {
+        timeScale = k;
+      },
+      /** 穴に入ったことにする */
+      hole: () => game.onSim([{ t: 'hole', x: 0, y: HOLE.cy, rolled: true }]),
+      near: () => game.onSim([{ t: 'near', x: 1.2, y: 1 }]),
+      /** 上段から n 枚、続けて落ちたことにする（15 以上で星なだれ） */
+      fall: (n = 18) => game.onSim(Array.from({ length: n }, () => ({ t: 'fall', x: (Math.random() - 0.5) * 20 }) as const)),
       /** ボールを1個出す */
       ball: () => {
         game.balls++;
@@ -1137,17 +1308,15 @@ async function boot() {
         game.debug.jpcPocket = pocket;
         game.jpcQueue.push(sup);
       },
-      setQuality: (q: QualityLevel) => {
-        stage.setQuality(q);
-        applyQualityExtras(q);
-        onResize();
-      },
+      setQuality: changeQuality,
     };
   }
 
-  hud.setProgress(1);
-  // 1フレーム描いてからタイトルを出す
+  // はじめて出る演出で画面が止まらないように、全部を一度描いてからタイトルを出す
+  await shaders;
   frameFor(titleView(stage.width / stage.height, 0), 0, 0);
+  stage.drawAllOnce();
+  hud.setProgress(1);
   requestAnimationFrame((t) => {
     last = t;
     frame(t);

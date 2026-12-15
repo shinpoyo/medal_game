@@ -1,15 +1,20 @@
 // ゲームの進行（クレジット・スロット・フィーバー・JPチャンス・レベル）。
 // 画面や音には触らず、起きたことを events に積むだけ。物理への命令は cmd で送る。
 import {
+  AVALANCHE,
   BALL_FULL_PAYOUT,
+  BALL_RETURN,
   BALL_SIDE_BONUS,
   BINGO,
+  COMBO_WINDOW,
   DAILY_BONUS,
   FEVER,
   FIRE_INTERVAL,
   FIRE_INTERVAL_FEVER,
+  HOLD_FLIGHT,
   JP_BASE,
   JP_MAX,
+  JP_PER_FULL_HOLE,
   JP_PER_LAUNCH,
   MAX_HOLDS,
   METEOR,
@@ -24,6 +29,7 @@ import {
   levelReward,
   type Outcome,
 } from './balance.ts';
+import { pickSide, type Side } from './arm.ts';
 import { BALL_DROP, BALL_INTRO, BALL_POCKET, COIN_VALUE, LIMITS } from './config.ts';
 import { BINGO_FULL, drawBingo, type BingoDraw } from './bingo.ts';
 import { planSpin, type CutinColor, type HoldColor, type SpinPlan } from './notice.ts';
@@ -46,6 +52,14 @@ import type { SimCommand, SimEvent } from '../physics/protocol.ts';
 export interface Hold {
   result: SpinResult;
   plan: SpinPlan;
+}
+
+/** 穴に入って、星になって液晶へ飛んでいる途中の保留 */
+export interface IncomingHold {
+  id: number;
+  hold: Hold;
+  /** 着くまでの秒数 */
+  t: number;
 }
 
 /** 回転中に出す予告の合図 */
@@ -84,11 +98,22 @@ export type PayoutSource = Outcome | 'jpc' | 'bingo';
 export type BallReason = 'slot' | 'return' | 'start';
 
 export type CoreEvent =
-  | { e: 'launch'; x: number }
+  | { e: 'launch'; x: number; side: Side }
   | { e: 'win'; kind: number; x: number; value: number }
   | { e: 'lost'; x: number }
-  /** スターホールに入った。accepted なら保留がふえた（color はその保留の色） */
-  | { e: 'hole'; x: number; accepted: boolean; color: HoldColor | null }
+  /**
+   * スターホールに入った。accepted なら、星が液晶まで飛んで、着いたときに保留がともる（id はその保留、color は色）。
+   * 保留がいっぱいなら、かわりに jp 枚がジャックポットに足される。combo はつづけて入った数
+   */
+  | { e: 'hole'; x: number; y: number; accepted: boolean; id: number; color: HoldColor | null; combo: number; jp: number }
+  /** 飛んでいた星が着いて、保留がともった */
+  | { e: 'holdLand'; index: number; color: HoldColor }
+  /** もう少しで入るところだった */
+  | { e: 'near'; x: number; y: number }
+  /** 上段から下段へ落ちた。n は続けて落ちた枚数（AVALANCHE.min になったら、星なだれの始まり） */
+  | { e: 'fall'; x: number; n: number }
+  /** 星なだれが落ち着いた。n 枚落ちて、pay 枚が降ってくる */
+  | { e: 'avalanche'; n: number; pay: number }
   | { e: 'holdChange'; from: HoldColor; to: HoldColor }
   | { e: 'notice'; kind: 'flash' | 'star' | 'gimmick'; n: number; spin: ActiveSpin }
   | { e: 'cutin'; color: CutinColor; spin: ActiveSpin }
@@ -124,6 +149,8 @@ export class GameCore {
   exp: number;
   /** 保留（先頭から順に回る） */
   holdQueue: Hold[] = [];
+  /** 穴に入って、液晶へ飛んでいる途中の保留（先頭から順に着く） */
+  incoming: IncomingHold[] = [];
   /** スタービンゴの光っているマス（ビット） */
   bingo: number;
   /** 待っているJPチャンス（true = スーパー） */
@@ -151,12 +178,20 @@ export class GameCore {
   private fireCd = 0;
   private noCreditCd = 0;
   private spinId = 0;
+  private holdId = 0;
+  private lastSide: Side = 1;
+  private sentAim = 0;
+  private combo = 0;
+  private comboLeft = 0;
+  /** 上段から続けて落ちている枚数と、途切れるまでの残り時間 */
+  private slide = 0;
+  private slideLeft = 0;
   private ballRespawns: number[] = [];
   private rng: Rng;
   private cmd: (c: SimCommand) => void;
   private launchRange: number;
 
-  constructor(save: SaveData, rng: Rng, cmd: (c: SimCommand) => void, launchRange = 10.2) {
+  constructor(save: SaveData, rng: Rng, cmd: (c: SimCommand) => void, launchRange = 9.2) {
     this.rng = rng;
     this.cmd = cmd;
     this.launchRange = launchRange;
@@ -172,9 +207,15 @@ export class GameCore {
     if (save.feverLeft > 0) this.startFever(save.feverLeft);
   }
 
-  /** 保留の数 */
+  /** 保留の数（飛んでいる途中のものも含む） */
   get holds(): number {
-    return this.holdQueue.length;
+    return this.holdQueue.length + this.incoming.length;
+  }
+
+  /** 飛んでいる保留が、着いたときに何番目のランプになるか */
+  holdSlot(id: number): number {
+    const i = this.incoming.findIndex((h) => h.id === id);
+    return Math.min(MAX_HOLDS - 1, this.holdQueue.length + Math.max(0, i));
   }
 
   private emit(ev: CoreEvent) {
@@ -193,6 +234,13 @@ export class GameCore {
     this.stats.playSec += dt;
     this.fireCd -= dt;
     this.noCreditCd -= dt;
+    this.comboLeft -= dt;
+    // レールの向きを、指に合わせて動かす
+    const ax = this.aim * this.launchRange;
+    if (Math.abs(ax - this.sentAim) > 0.02) {
+      this.sentAim = ax;
+      this.cmd({ c: 'aim', x: ax });
+    }
     if ((this.trigger || this.auto) && this.fireCd <= 0) {
       if (this.launch()) this.fireCd = Math.max(this.fireCd, 0) + this.fireInterval();
       else if (this.auto && this.credits <= 0) this.auto = false;
@@ -204,6 +252,12 @@ export class GameCore {
       if (this.fever.left <= 0) this.endFever();
     }
 
+    // 上段から落ちるのが途切れた
+    if (this.slide > 0) {
+      this.slideLeft -= dt;
+      if (this.slideLeft <= 0) this.endSlide();
+    }
+
     // ボールの戻り
     for (let i = this.ballRespawns.length - 1; i >= 0; i--) {
       this.ballRespawns[i] -= dt;
@@ -211,6 +265,14 @@ export class GameCore {
         this.ballRespawns.splice(i, 1);
         this.spawnBall('return');
       }
+    }
+
+    // 飛んでいた星が着いたら、保留がともる
+    for (const h of this.incoming) h.t -= dt;
+    while (this.incoming.length && this.incoming[0].t <= 0) {
+      const { hold } = this.incoming.shift()!;
+      this.holdQueue.push(hold);
+      this.emit({ e: 'holdLand', index: this.holdQueue.length - 1, color: hold.plan.firstColor });
     }
 
     if (this.jpc) {
@@ -251,8 +313,11 @@ export class GameCore {
     this.stats.launched++;
     this.jpPool = Math.min(JP_MAX, this.jpPool + JP_PER_LAUNCH);
     const x = this.aim * this.launchRange;
-    this.cmd({ c: 'launch', x });
-    this.emit({ e: 'launch', x });
+    this.sentAim = x;
+    const side = pickSide(x, this.lastSide);
+    this.lastSide = side;
+    this.cmd({ c: 'launch', x, side });
+    this.emit({ e: 'launch', x, side });
     this.addExp(1);
     return true;
   }
@@ -297,18 +362,33 @@ export class GameCore {
           break;
         case 'hole': {
           this.stats.holeIns++;
-          const accepted = this.holdQueue.length < MAX_HOLDS;
+          this.combo = this.comboLeft > 0 ? this.combo + 1 : 1;
+          this.comboLeft = COMBO_WINDOW;
+          const accepted = this.holds < MAX_HOLDS;
+          const id = ++this.holdId;
           let color: HoldColor | null = null;
+          let jp = 0;
           if (accepted) {
-            const h = this.makeHold();
-            this.holdQueue.push(h);
-            color = h.plan.firstColor;
+            const hold = this.makeHold();
+            this.incoming.push({ id, hold, t: HOLD_FLIGHT });
+            color = hold.plan.firstColor;
+          } else {
+            jp = JP_PER_FULL_HOLE;
+            this.jpPool = Math.min(JP_MAX, this.jpPool + jp);
           }
-          this.emit({ e: 'hole', x: ev.x, accepted, color });
+          this.emit({ e: 'hole', x: ev.x, y: ev.y, accepted, id, color, combo: this.combo, jp });
           // 保留がいっぱいでも、ビンゴのチャンスはある
           if (this.debug.bingoCell !== null || this.rng() < BINGO.drawP) this.bingoDraw();
           break;
         }
+        case 'near':
+          this.emit({ e: 'near', x: ev.x, y: ev.y });
+          break;
+        case 'fall':
+          this.slide++;
+          this.slideLeft = AVALANCHE.gap;
+          this.emit({ e: 'fall', x: ev.x, n: this.slide });
+          break;
         case 'ballWin': {
           const pocket = Math.abs(ev.x) < BALL_POCKET.halfW;
           if (pocket) {
@@ -320,7 +400,7 @@ export class GameCore {
           this.emit({ e: 'ballWin', x: ev.x, pocket });
           // いつものボール（1個）はリフトで戻ってくる。スロットで増えたボールは戻らない
           if (this.balls > 1) this.balls--;
-          else this.ballRespawns.push(5);
+          else this.ballRespawns.push(BALL_RETURN);
           break;
         }
         case 'escape':
@@ -343,7 +423,7 @@ export class GameCore {
 
   /** 保留を1つ足す（デバッグ・テスト用） */
   addHold(forced?: Outcome): boolean {
-    if (this.holdQueue.length >= MAX_HOLDS) return false;
+    if (this.holds >= MAX_HOLDS) return false;
     this.holdQueue.push(this.makeHold(forced));
     return true;
   }
@@ -486,6 +566,23 @@ export class GameCore {
     this.emit({ e: 'meteorShower', source, value: METEOR.gold + METEOR.silver * 5 });
   }
 
+  /** タイトル画面の間（台は動いているが、ゲームの時間は進まない）：上段から落ちた枚数をためない */
+  idle() {
+    this.slide = 0;
+  }
+
+  /** 上段から落ちるのが途切れたとき：たくさん落ちていたら「星なだれ」 */
+  private endSlide() {
+    const n = this.slide;
+    this.slide = 0;
+    if (n < AVALANCHE.min) return;
+    const pay = Math.floor(n * AVALANCHE.rate);
+    this.stats.avalanches++;
+    this.stats.bestAvalanche = Math.max(this.stats.bestAvalanche, n);
+    this.cmd({ c: 'rain', n: pay, interval: AVALANCHE.interval, delay: AVALANCHE.delay });
+    this.emit({ e: 'avalanche', n, pay });
+  }
+
   private bingoDraw() {
     const forced = this.debug.bingoCell ?? undefined;
     this.debug.bingoCell = null;
@@ -603,7 +700,7 @@ export class GameCore {
       jpPool: this.jpPool,
       level: this.level,
       exp: this.exp,
-      holds: Math.min(MAX_HOLDS, this.holdQueue.length + spinBack),
+      holds: Math.min(MAX_HOLDS, this.holds + spinBack),
       bingo: this.bingo,
       feverLeft: this.fever.active ? this.fever.left : 0,
       jpcQueue: q.filter((x) => !x).length,

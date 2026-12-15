@@ -289,4 +289,50 @@ export class Stage {
   render() {
     this.composer.render();
   }
+
+  /**
+   * シェーダーを先に作りはじめる（できあがると解決する）。
+   * 本番と同じ描き先（光の効果の手前）にしておかないと、別のシェーダーになって、むだになる
+   */
+  async compile() {
+    const r = this.renderer;
+    r.setRenderTarget(this.composer.inputBuffer);
+    const done = r.compileAsync(this.scene, this.camera);
+    r.setRenderTarget(null);
+    // 何かの理由で終わらなくても、先へ進めるようにする
+    await Promise.race([done, new Promise((ok) => setTimeout(ok, 8000))]);
+  }
+
+  /**
+   * いまは見えない部品もふくめて、全部を一度描く（読み込みの画面のうちに呼ぶ）。
+   * これをしないと、はじめて輪や星が出た瞬間に、その用意で画面が止まる。
+   * さいごにふつうの絵を描きなおすので、全部が出た絵は画面に出ない
+   */
+  drawAllOnce() {
+    const undo: (() => void)[] = [];
+    this.scene.traverse((o) => {
+      // 明かりの数が変わると、別のシェーダーになってしまうので、明かりはさわらない
+      if ((o as THREE.Light).isLight) return;
+      const { visible, frustumCulled } = o;
+      o.visible = true;
+      o.frustumCulled = false;
+      undo.push(() => {
+        o.visible = visible;
+        o.frustumCulled = frustumCulled;
+      });
+      const inst = o as THREE.InstancedMesh;
+      if (inst.isInstancedMesh && inst.count === 0) {
+        inst.count = 1;
+        undo.push(() => (inst.count = 0));
+      }
+      const range = (o as THREE.Points).geometry?.drawRange;
+      if (range?.count === 0) {
+        range.count = 1;
+        undo.push(() => (range.count = 0));
+      }
+    });
+    this.composer.render();
+    for (const f of undo) f();
+    this.composer.render();
+  }
 }

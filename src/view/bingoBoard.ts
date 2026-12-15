@@ -1,16 +1,21 @@
 // スタービンゴの盤（台の奥の壁に貼る、光る板）。Canvas に描いて、動きのあるときだけ描き直す。
 import * as THREE from 'three';
 import { BINGO } from '../core/balance.ts';
+import { BACKWALL_BOTTOM, FIELD } from '../core/config.ts';
 import { BINGO_CELLS, BINGO_LINES, completedLines, litCount, reachCells, type BingoDraw } from '../core/bingo.ts';
 
+/** 盤の板の上の端の高さ（液晶のすぐ下） */
+export const BINGO_PANEL_TOP = 13;
+
 const W = 1024;
-const H = 512;
-// 盤の位置（壁の下はメダルに、上は発射機にかくれやすいので、まん中に置く）
-const CELL = 92;
-const GAP = 10;
+/** 板のたて横の比に合わせる */
+const H = Math.round((W * (BINGO_PANEL_TOP - BACKWALL_BOTTOM)) / (FIELD.halfW * 2));
+// 盤の位置（壁の下のほうはメダルにかくれるので、上に寄せる）
+const CELL = 80;
+const GAP = 9;
 const GRID = CELL * 3 + GAP * 2;
 const GX = (W - GRID) / 2;
-const GY = 112;
+const GY = 34;
 
 function starPath(ctx: CanvasRenderingContext2D, cx: number, cy: number, ro: number, ri: number) {
   ctx.beginPath();
@@ -207,26 +212,26 @@ export class BingoBoard {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = 'italic 900 64px Orbitron, "Arial Black", sans-serif';
-    const tg = ctx.createLinearGradient(0, GY + 40, 0, GY + 200);
+    const tg = ctx.createLinearGradient(0, GY + 20, 0, GY + 170);
     tg.addColorStop(0, '#fff8d8');
     tg.addColorStop(1, '#ffb02e');
     ctx.shadowColor = 'rgba(255,170,40,0.9)';
     ctx.shadowBlur = 16;
     ctx.fillStyle = tg;
-    ctx.fillText('STAR', 168, GY + 92);
-    ctx.fillText('BINGO', 168, GY + 166);
+    ctx.fillText('STAR', 168, GY + 60);
+    ctx.fillText('BINGO', 168, GY + 130);
     ctx.shadowBlur = 0;
     ctx.font = '800 30px "Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif';
     ctx.fillStyle = '#bfe9ff';
-    ctx.fillText(`1列そろうと +${BINGO.linePay}`, W - 168, GY + 70);
+    ctx.fillText(`1列そろうと +${BINGO.linePay}`, W - 168, GY + 46);
     ctx.fillStyle = '#ffd9f4';
-    ctx.fillText('ぜんぶで', W - 168, GY + 150);
+    ctx.fillText('ぜんぶで', W - 168, GY + 112);
     ctx.font = 'italic 900 34px Orbitron, "Arial Black", sans-serif';
     ctx.fillStyle = '#ffe27a';
     ctx.shadowColor = 'rgba(255,120,220,0.9)';
     ctx.shadowBlur = 12;
-    ctx.fillText('METEOR', W - 168, GY + 196);
-    ctx.fillText('SHOWER', W - 168, GY + 236);
+    ctx.fillText('METEOR', W - 168, GY + 156);
+    ctx.fillText('SHOWER', W - 168, GY + 196);
     ctx.shadowBlur = 0;
     return c;
   }
@@ -362,18 +367,23 @@ export class BingoBoard {
       ctx.fillStyle = 'rgba(120,220,255,0.35)';
       ctx.fill();
       ctx.restore();
-      ctx.font = 'italic 900 40px Orbitron, "Arial Black", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = `rgba(190,250,255,${0.6 + 0.4 * Math.sin(t * 30)})`;
-      ctx.fillText('CHANCE!', W / 2, GY - 52);
     }
 
-    // 光っている数
+    // 光っている数。ルーレットが回っている間は CHANCE!（盤の下はメダルにかくれるので、ここに出す）
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '900 30px Orbitron, "Arial Black", sans-serif';
-    ctx.fillStyle = '#ffe9a8';
-    ctx.fillText(`${litCount(mask)} / 9`, 168, GY + 236);
+    if (r) {
+      ctx.font = 'italic 900 44px Orbitron, "Arial Black", sans-serif';
+      ctx.fillStyle = `rgba(190,250,255,${0.7 + 0.3 * Math.sin(t * 30)})`;
+      ctx.shadowColor = '#7ff0ff';
+      ctx.shadowBlur = 16;
+      ctx.fillText('CHANCE!', 168, GY + 198);
+      ctx.shadowBlur = 0;
+    } else {
+      ctx.font = '900 30px Orbitron, "Arial Black", sans-serif';
+      ctx.fillStyle = '#ffe9a8';
+      ctx.fillText(`${litCount(mask)} / 9`, 168, GY + 194);
+    }
 
     // BINGO! の文字
     const bt = this.bingoText;

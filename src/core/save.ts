@@ -1,9 +1,23 @@
 // セーブデータ（localStorage）。キーはゲームの id で始める。
 import { JP_BASE, START_CREDITS } from './balance.ts';
-import { STORAGE_PREFIX } from './config.ts';
+import { BALL, COIN, FIELD_SHAPE, PUSHER_TOP, STORAGE_PREFIX } from './config.ts';
 import type { FieldSave } from '../physics/protocol.ts';
 
 export type Quality = 'auto' | 'high' | 'medium' | 'low';
+
+/** 画質の自動調整の結果。次に遊ぶとき、はじめからこの画質にする */
+export interface Tuned {
+  quality: 'high' | 'medium';
+  /** 解像度の倍率 */
+  scale: number;
+  /** 調べはじめた時刻。古くなったら調べなおす */
+  at: number;
+}
+
+/** 自動調整の結果を使うのは7日まで。たまたま重かった日の画質が、ずっと残らないように */
+export function freshTuned(t: Tuned | null, now: number): Tuned | null {
+  return t && now >= t.at && now - t.at < 7 * 86400e3 ? t : null;
+}
 
 export interface Settings {
   bgm: number; // 0〜1
@@ -31,6 +45,9 @@ export interface Stats {
   bingoLines: number;
   bingoFull: number;
   meteors: number;
+  /** 星なだれの回数と、1回でいちばん多く落とした枚数 */
+  avalanches: number;
+  bestAvalanche: number;
   maxCredits: number;
   playSec: number;
 }
@@ -53,6 +70,7 @@ export interface SaveData {
   tips: number;
   stats: Stats;
   settings: Settings;
+  tuned: Tuned | null;
   field: FieldSave | null;
   savedAt: number;
 }
@@ -77,6 +95,8 @@ export function defaultStats(): Stats {
     bingoLines: 0,
     bingoFull: 0,
     meteors: 0,
+    avalanches: 0,
+    bestAvalanche: 0,
     maxCredits: START_CREDITS,
     playSec: 0,
   };
@@ -103,6 +123,7 @@ export function defaultSave(): SaveData {
     tips: 0,
     stats: defaultStats(),
     settings: defaultSettings(),
+    tuned: null,
     field: null,
     savedAt: 0,
   };
@@ -110,6 +131,24 @@ export function defaultSave(): SaveData {
 
 const num = (v: unknown, d: number, min = -Infinity, max = Infinity): number =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d;
+
+/** 1つ目の形の台の、プッシャーの上面の高さと、正面の位置（まん中・前後に動く幅） */
+const OLD_TOP = 2.62;
+const OLD_MID = -5;
+const OLD_STROKE = 3;
+
+/** 前の形の台のセーブを、いまの形に合わせる：プッシャーの上にのっていたものを、高くなった分だけ持ち上げる */
+function fitField(f: FieldSave): FieldSave {
+  if (f.shape >= FIELD_SHAPE) return f;
+  const front = OLD_MID + OLD_STROKE * Math.sin(f.pusherPhase);
+  const lift = (list: number[], stride: number, r: number) =>
+    list.map((v, i) => {
+      if (i % stride !== 1) return v;
+      const z = list[i + 1];
+      return v > OLD_TOP && z < front + r ? v + PUSHER_TOP - OLD_TOP : v;
+    });
+  return { ...f, shape: FIELD_SHAPE, coins: lift(f.coins, 8, COIN.r), balls: lift(f.balls, 7, BALL.r) };
+}
 
 function sanitizeField(f: unknown): FieldSave | null {
   if (!f || typeof f !== 'object') return null;
@@ -122,12 +161,13 @@ function sanitizeField(f: unknown): FieldSave | null {
   const coins = arr(o.coins, 8);
   const balls = arr(o.balls, 7);
   if (!coins || !balls) return null;
-  return {
+  return fitField({
+    shape: Math.floor(num(o.shape, 1, 1, 99)),
     coins,
     balls,
     pusherPhase: num(o.pusherPhase, 0),
     pending: Math.floor(num(o.pending, 0, 0, 500)),
-  };
+  });
 }
 
 /** 壊れたデータや古いデータでも、遊べる形に直して返す */
@@ -164,6 +204,10 @@ export function parseSave(raw: string | null): SaveData {
     ? (se.quality as Quality)
     : d.settings.quality;
   d.settings.showFps = se.showFps === true;
+  const tu = (o.tuned ?? {}) as Record<string, unknown>;
+  if (tu.quality === 'high' || tu.quality === 'medium') {
+    d.tuned = { quality: tu.quality, scale: num(tu.scale, 1, 0.7, 1), at: num(tu.at, 0, 0) };
+  }
   d.field = sanitizeField(o.field);
   return d;
 }
