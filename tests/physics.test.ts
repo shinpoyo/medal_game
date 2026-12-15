@@ -8,8 +8,9 @@ import { test } from 'node:test';
 import { ARM_TIME, SHOT, inTurn, rollingQuat, rollingSpin } from '../src/core/arm.ts';
 import { FIRE_INTERVAL } from '../src/core/balance.ts';
 import { COIN, FIELD, HOLE, PUSHER, PUSHER_TOP } from '../src/core/config.ts';
+import { makeRng } from '../src/core/rng.ts';
 import { COIN_ROLLING, H, STRIDE, type SimEvent } from '../src/physics/protocol.ts';
-import { MedalSim, pusherFrontAt, type RapierModule } from '../src/physics/sim.ts';
+import { MedalSim, mixKinds, pusherFrontAt, type RapierModule } from '../src/physics/sim.ts';
 
 const R = (await import('@dimforge/rapier3d-compat')).default as unknown as RapierModule;
 await R.init();
@@ -66,6 +67,33 @@ test('払い出しとフィーバーの命令が効く', () => {
   sim.apply({ c: 'fever', on: false });
   for (let s = 0; s < 60 * 2; s++) sim.advance(1 / 60);
   assert.ok(finiteSnapshot(sim)[H.guard] < 0.5);
+});
+
+test('銀メダルは、種類で前後をつけずに、ばらばらに混ぜて落とす', () => {
+  const silverOf = (kinds: number[]) => kinds.reduce((a, b) => a + b, 0);
+  const rng = makeRng(7);
+  // 枚数はかならず合う
+  for (const [n, silver] of [[0, 0], [5, 0], [3, 3], [14, 2], [28, 18], [40, 10]]) {
+    const kinds = mixKinds(n, silver, rng);
+    assert.equal(kinds.length, n);
+    assert.equal(silverOf(kinds), silver);
+  }
+  // 何番目に落ちるメダルも、同じくらいの割合で銀になる（先にも後にもかたよらない）
+  const count = new Array<number>(20).fill(0);
+  for (let t = 0; t < 4000; t++) mixKinds(20, 5, rng).forEach((k, i) => (count[i] += k));
+  count.forEach((c, i) => assert.ok(Math.abs(c / 4000 - 0.25) < 0.04, `${i + 1}番目 ${c / 4000}`));
+  // 払い出しと雨が、それを使っている（100枚の払い出し＝銀18枚＋金10枚。たまたま「銀が全部先」になるのは1300万回に1回。「金が全部先」も同じ）
+  for (const cmd of [
+    { c: 'payout', n: 28, silver: 18 },
+    { c: 'rain', n: 28, silver: 18, interval: 0.1 },
+  ] as const) {
+    const sim = new MedalSim(R);
+    sim.apply(cmd);
+    const kinds = sim['queue'].map((s) => s.kind);
+    assert.equal(silverOf(kinds), 18);
+    assert.ok(kinds.slice(0, 18).includes(0), `${cmd.c}：銀が先にまとまっている`);
+    assert.ok(kinds.slice(0, 10).includes(1), `${cmd.c}：金が先にまとまっている`);
+  }
 });
 
 test('保存して読み込むと、同じ数のメダルに戻る', () => {

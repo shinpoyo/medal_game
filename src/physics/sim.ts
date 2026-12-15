@@ -20,6 +20,7 @@ import {
   REMOVE_Y,
   SCORE_Y,
 } from '../core/config.ts';
+import { randInt, type Rng } from '../core/rng.ts';
 import { COIN_ROLLING, H, MAX_ROLLERS, STRIDE, type FieldSave, type SimCommand, type SimEvent } from './protocol.ts';
 
 export type RapierModule = typeof RAPIER;
@@ -104,6 +105,19 @@ const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const gauss = () => clamp(Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(TAU * Math.random()), -2.6, 2.6);
 const NO_SPIN = { x: 0, y: 0, z: 0 };
 const anySpin = (n: number) => ({ x: rnd(-n, n), y: rnd(-n, n), z: rnd(-n, n) });
+
+/**
+ * 落とすメダルの種類（金 0・銀 1）を、落とす順に並べる。
+ * 順番はくじ引きで決める。種類ごとに「先に銀、あとで金」のような前後はつけない
+ */
+export function mixKinds(n: number, silver: number, rng: Rng = Math.random): number[] {
+  const kinds: number[] = Array.from({ length: n }, (_, i) => (i < silver ? 1 : 0));
+  for (let i = n - 1; i > 0; i--) {
+    const j = randInt(rng, i + 1);
+    [kinds[i], kinds[j]] = [kinds[j], kinds[i]];
+  }
+  return kinds;
+}
 
 function randomQuat(maxTilt: number): Quat {
   // ランダムな向き（傾き maxTilt 以内＋ランダムな回転）
@@ -483,12 +497,12 @@ export class MedalSim {
       }
       case 'payout': {
         const interval = cmd.interval ?? 0.07;
-        const silver = cmd.silver ?? 0;
+        const kinds = mixKinds(cmd.n, cmd.silver ?? 0);
         for (let i = 0; i < cmd.n; i++) {
           this.enqueue({
             at: this.time + i * interval,
             ball: false,
-            kind: i < silver ? 1 : 0,
+            kind: kinds[i],
             x: rnd(-PAYOUT_DROP.xRange, PAYOUT_DROP.xRange),
             y: PAYOUT_DROP.y + rnd(0, 1.5),
             z: PAYOUT_DROP.z + rnd(-0.6, 0.6),
@@ -502,17 +516,13 @@ export class MedalSim {
       }
       case 'rain': {
         // 下段（プッシャーより手前）に降らせる（スターホールには入らない）
-        const silver = Math.min(cmd.n, cmd.silver ?? 0);
         const delay = cmd.delay ?? 0;
-        // 銀メダルは雨の中に散らばるように混ぜる
-        let silverLeft = silver;
+        const kinds = mixKinds(cmd.n, cmd.silver ?? 0);
         for (let i = 0; i < cmd.n; i++) {
-          const isSilver = silverLeft > 0 && Math.floor(((i + 1) * silver) / cmd.n) > silver - silverLeft;
-          if (isSilver) silverLeft--;
           this.enqueue({
             at: this.time + delay + i * cmd.interval,
             ball: false,
-            kind: isSilver ? 1 : 0,
+            kind: kinds[i],
             x: rnd(-FIELD.slotInner + 1, FIELD.slotInner - 1),
             y: 18 + rnd(0, 3),
             z: rnd(0, 7),
