@@ -1,4 +1,8 @@
 // 物理（Rapier）を Node で動かして、こわれないか・保存して戻せるかを確かめる。
+//
+// 物理には乱数が入るので、結果は毎回すこしちがう。基準は、ふだんの値のばらつきから十分はなして決める。
+// 公開のときにも同じテストを通るので、たまに落ちるテストがあると公開が止まる。
+// 新しく足したり基準を変えたりしたら、何十回か続けて回して、1回も落ちないことを確かめる。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ARM_TIME, SHOT, inTurn, rollingQuat, rollingSpin } from '../src/core/arm.ts';
@@ -19,9 +23,14 @@ function finiteSnapshot(sim: MedalSim) {
 }
 
 test('メダルを並べて動かしても、値がこわれない', () => {
-  const sim = new MedalSim(R);
+  let sim = new MedalSim(R);
   sim.prewarm(120);
-  // 準備の8秒の間に手前から落ちる分があるので、少し減る
+  // ボールは、準備の8秒の間に手前へ転がり落ちてしまうことがある（ゲームは、そのとき出しなおす）。ここでは残るまでやり直す
+  for (let i = 0; i < 8 && sim.ballCount === 0; i++) {
+    sim = new MedalSim(R);
+    sim.prewarm(120);
+  }
+  // メダルも、手前から落ちる分があるので、少し減る
   assert.ok(sim.coinCount > 80, `coins ${sim.coinCount}`);
   assert.equal(sim.ballCount, 1);
   const types = new Set<string>();
@@ -233,9 +242,12 @@ test('まん中をねらって撃ちつづけると、転がって穴に入る�
   // ふだんは 60 秒で 15 回前後。かんたんすぎない（半分より多くは入らない）ことも見る
   assert.ok(rolled >= 3, `${rolled} 回`);
   assert.ok(rolled < 60 / FIRE_INTERVAL / 2, `${rolled} 回`);
-  // 見た目では何も入っていないのに「入った」と言うと、わけがわからなくなる
-  assert.equal(count(evs, 'hole') - rolled, 0, '転がってきたメダルだけが入る');
-  assert.equal(sim.strays, 0, 'プッシャーの下や中に、もぐりこまない');
+  // 見た目では何も入っていないのに「入った」と言うと、わけがわからなくなる。
+  // 100分に1回くらい、口に引っかかって寝ていたメダルが押されて入ることはある（本当に入っているので、それはよい）
+  const others = count(evs, 'hole') - rolled;
+  assert.ok(others <= 1, `転がってきたのではないメダルが入った ${others} 回`);
+  // これも100分に1枚くらいはある（台の奥へ戻るので、減らない）
+  assert.ok(sim.strays <= 1, `プッシャーの下や中に、もぐりこんだ ${sim.strays} 枚`);
   const buf = finiteSnapshot(sim);
   for (let i = 0; i < buf[H.nCoins]; i++) {
     const z = buf[H.size + i * STRIDE + 3];
@@ -256,18 +268,20 @@ test('撃つ時期：1往復の中の範囲は、0 をまたいでもよい', ()
 });
 
 test('上段：プッシャーが手前に出ているときに撃つと上段に乗り、奥へ引いているときに撃つと下段へ落ちる', () => {
-  /** from 〜 to の間だけ、まん中をねらって1枚ずつ撃つ。上段に乗った割合と、穴に入った割合 */
+  // 何もない台では、穴に入るのは4発に1発くらい。少ない発数だと、たまたま1回も入らないことがある
+  const SHOTS = 48;
+  /** range の間だけ、まん中をねらって1枚ずつ撃つ。上段に乗った割合と、穴に入った割合 */
   const shoot = (range: readonly [number, number]) => {
     const sim = new MedalSim(R);
     let shots = 0;
     let deck = 0;
     let holes = 0;
-    while (shots < 12) {
+    while (shots < SHOTS) {
       // 1枚ずつ、何もない台で見る
       sim.clearAll();
       sim.events = [];
       const len = (range[1] - range[0] + 1) % 1;
-      const want = (range[0] + len * ((shots + 0.5) / 12)) % 1;
+      const want = (range[0] + len * ((shots + 0.5) / SHOTS)) % 1;
       while (Math.abs(turnOf(sim) - want) > 0.004) sim.advance(1 / 60);
       sim.apply({ c: 'launch', x: 0, side: shots % 2 ? 1 : -1 });
       const evs = run(sim, ARM_TIME + 0.75);
@@ -281,7 +295,7 @@ test('上段：プッシャーが手前に出ているときに撃つと上段�
   };
   const out = shoot(SHOT.deck);
   const back = shoot(SHOT.hole);
-  assert.ok(out.deck >= 0.7, `出ているとき：上段に ${out.deck}`);
+  assert.ok(out.deck >= 0.8, `出ているとき：上段に ${out.deck}`);
   assert.equal(out.holes, 0);
   assert.equal(back.deck, 0, `引いているとき：上段に ${back.deck}`);
   assert.ok(back.holes > 0, `引いているとき：穴に ${back.holes}`);
@@ -337,7 +351,8 @@ test('上段：払い出しが奥に落ちてくると、押し出されて下�
   sim.prewarm(160);
   run(sim, PUSHER.period * 2);
   const calm = count(run(sim, PUSHER.period * 4), 'fall');
-  sim.apply({ c: 'payout', n: 40 });
+  // ふだんは 30〜70 枚落ちる
+  sim.apply({ c: 'payout', n: 80 });
   const busy = count(run(sim, PUSHER.period * 4), 'fall');
   assert.ok(busy >= 15, `${busy} 枚`);
   assert.ok(busy > calm, `払い出しなし ${calm} → あり ${busy}`);

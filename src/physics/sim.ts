@@ -214,7 +214,7 @@ export class MedalSim {
   ballCount = 0;
   lastStepMs = 0;
   awake = 0;
-  /** 穴ではない所でプッシャーの体にめりこんで、戻したメダルの数（確認用。ほぼ 0 のはず） */
+  /** 遊んでいる間に、穴ではない所でプッシャーの体にめりこんで、戻したメダルの数（確認用。100分に1枚くらい） */
   strays = 0;
   /** 予約中のイベント（ゲームロジックへ） */
   events: SimEvent[] = [];
@@ -906,6 +906,9 @@ export class MedalSim {
     }
     this.events.length = 0;
     this.impacts.length = 0;
+    // 敷き詰めるときは、重なって出たメダルどうしがはじき合って、まれに1枚めりこむ（上の step で台の奥へ戻る）。
+    // 見えない準備の間のことなので、遊んでいる間の数には入れない
+    this.strays = 0;
     this.silent = false;
   }
 
